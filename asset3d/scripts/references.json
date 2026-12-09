@@ -1,0 +1,77 @@
+{
+  "espresso": {
+    "scope": "A representative single-boiler pump machine. The cycle is slowed so the plunger, pressure rise and brew stream can be inspected. The gauge follows an illustrative 0–9 bar brew cycle. The case and dimensions are representative.",
+    "sources": [
+      {
+        "title": "Gaggia Classic operating manual · exterior and brew group",
+        "url": "https://www.gaggia.com/app/uploads/2023/07/MANUAL-GAG.-CLASSIC-2019-RI9380-V2-AUS_ENG-FR-ES.pdf"
+      },
+      {
+        "title": "Gaggia Classic LSB · exploded parts diagram",
+        "url": "https://manuals.plus/m/505ae264637e05906ac904fba47820c387d0d74d4d1651e560af0d848d170037"
+      }
+    ],
+    "title": "Espresso machine",
+    "summary": "A vibration pump sends water from the tank into the boiler. Hot water passes through the coffee bed in the portafilter, and espresso falls into the cup."
+  },
+  "planetary": {
+    "scope": "An ideal fixed-ring spur planetary with 24 sun teeth, 18 teeth per planet and 60 ring teeth. The geometry uses a shared module and 20° involute flanks. The carrier makes two turns per seven input turns. Backlash, bearing friction and elastic deflection are omitted.",
+    "sources": [
+      {
+        "title": "Jönköping University · planetary gear kinematics and assembly conditions",
+        "url": "https://mechanics.ju.se/MachineElements/planetary-gears.html"
+      }
+    ],
+    "title": "Planetary gearbox",
+    "summary": "The sun gear drives three planets around a fixed ring. Their pins carry the output shaft around the same axis, turning twice for every seven turns of the input."
+  },
+  "engine": {
+    "scope": "An ideal single-cylinder, four-stroke spark-ignition engine. One complete sequence spans two crank revolutions. The crank and rod determine piston travel. The valve timing is idealized. Gas pressure and combustion are schematic.",
+    "sources": [
+      {
+        "title": "NASA Glenn · four-stroke engine operating sequence",
+        "url": "https://www.grc.nasa.gov/www/k-12/airplane/engopt.html"
+      }
+    ],
+    "title": "Four-stroke engine",
+    "summary": "A crankpin and connecting rod guide the piston through four strokes. The intake and exhaust valves open on different crank revolutions."
+  },
+  "heart": {
+    "scope": "A simplified adult human heart, viewed from the front. The chamber colors identify blood pathways. Valve timing and muscle contraction are slowed and idealized. Chamber shapes and wall thickness are illustrative.",
+    "sources": [
+      {
+        "title": "NHLBI · chambers, valves and direction of blood flow",
+        "url": "https://www.nhlbi.nih.gov/health/heart/blood-flow"
+      },
+      {
+        "title": "NHLBI · anatomy of the heart",
+        "url": "https://www.nhlbi.nih.gov/health/heart/anatomy"
+      }
+    ],
+    "title": "Human heart",
+    "summary": "The atria fill the ventricles. When the ventricles contract, the inlet valves close and blood leaves through the pulmonary trunk and aorta."
+  },
+  "microscope": {
+    "title": "Binocular compound microscope",
+    "scope": "A representative binocular brightfield microscope with four objectives. The cycle demonstrates coarse and fine focusing and the quarter-turn change between 4× and 10×. Dimensions and drive ratios are illustrative. The lenses are simplified and the model does not simulate image formation.",
+    "summary": "The focus knobs raise the specimen toward the objective. Lowering the stage gives the nosepiece clearance to index from the red 4× objective to the yellow 10× objective before fine focusing.",
+    "sources": [
+      {
+        "title": "Microscope - Wikipedia (compound light microscope anatomy, optical train, magnification, focus)",
+        "url": "https://en.wikipedia.org/wiki/Microscope"
+      },
+      {
+        "title": "Oil-immersion objective - Wikipedia (100x oil objective, working distance, DIN conventions)",
+        "url": "https://en.wikipedia.org/wiki/Oil_immersion_objective"
+      },
+      {
+        "title": "Nikon MicroscopyU · The microscope optical train",
+        "url": "https://www.microscopyu.com/microscopy-basics/components"
+      },
+      {
+        "title": "Nikon MicroscopyU · Objective specifications and magnification bands",
+        "url": "https://www.microscopyu.com/microscopy-basics/microscope-objective-specifications"
+      }
+    ]
+  }
+}

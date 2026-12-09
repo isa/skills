@@ -1,0 +1,47 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@@TITLE@@ · Canvas example</title>
+<style>
+:root{font:16px/1.4 system-ui,sans-serif;color:#e8eeee;background:#202b39;--accent:#94c8d7}body{max-width:1000px;margin:0 auto;padding:16px}
+h1{font-size:1.4rem}canvas{display:block;width:100%;height:56vh;min-height:300px;touch-action:none;border-radius:12px;border:1px solid #637080}
+section{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:14px 0}button,select{font:inherit;padding:5px 8px}input{accent-color:var(--accent)}p{min-height:1.4em}label{white-space:nowrap}output{font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}.viewport{position:relative}.viewport svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#readout{position:relative;margin:14px 0;padding:0 0 0 15px;font:16px/1.45 system-ui,sans-serif;user-select:text}#pin{font-weight:650}#role{margin:3px 0}
+</style><h1>@@TITLE@@</h1><div class="viewport"><canvas aria-label="Interactive assembly" id="asset" tabindex="0"></canvas>
+<div id="readout" aria-live="polite" hidden><strong id="pin"></strong><p id="role"></p></div><svg id="leader" hidden aria-hidden="true"></svg></div>
+<section><button id="play">Pause</button><label>Explode <input type="range" min="0" max="100" value="0" id="spread"></label><label>Cut-through <input type="range" min="0" max="100" value="0" id="section"></label><label><input type="checkbox" checked id="labels"> Part labels</label></section>
+<section><label>Speed <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><label>Drag <select id="navigation"><option value="orbit">Orbit</option><option value="pan">Pan</option></select></label></section>
+<section><label>Part <select id="part"><option value="">Choose a part</option></select></label><button id="focus" disabled>Enlarge part</button><output id="reading"></output></section>
+
+<script src="asset3d.js"></script><script type="application/json" id="scene">@@SCENE@@</script>
+<script>
+// Inline scene data lets this example run from a file URL. A served app can
+// instead load the identical scene.json using fetch().
+const scene=JSON.parse(document.getElementById('scene').textContent);
+const el=id=>document.getElementById(id);
+const viewer=Asset3D.mount(el('asset'),scene,{
+  theme:{background:'#dce5e7',palette:{enamel:'#52798d',wood:'#66442f'},edges:'#525962'},
+  initialState:{playing:true}
+});
+for(const p of scene.parts)el('part').add(new Option(p.name,p.id));
+el('spread').oninput=e=>viewer.setState({explode:e.target.value/100});
+el('section').oninput=e=>viewer.setState({cutThrough:e.target.value/100});
+el('labels').onchange=e=>viewer.setState({labels:e.target.checked});
+el('part').onchange=e=>viewer.selectPart(e.target.value||null);
+el('focus').onclick=()=>viewer.getState().focused?viewer.backToAssembly():viewer.focusPart();
+el('play').onclick=()=>viewer.setState({playing:!viewer.getState().playing});
+el('speed').onchange=e=>viewer.setState({speed:Number(e.target.value)});
+el('navigation').onchange=e=>viewer.setState({navigation:e.target.value});
+viewer.on('statechange',st=>{
+  const p=scene.parts.find(p=>p.id===st.selected);
+  el('part').value=st.selected||'';el('part').disabled=!st.labels;el('focus').disabled=!st.labels||!p;
+  el('focus').textContent=st.focused?'Back to assembly':'Enlarge part';
+  el('spread').disabled=el('section').disabled=st.focused;
+  el('play').textContent=st.playing?'Pause':'Play';
+  el('speed').value=String(st.speed);el('navigation').value=st.navigation;
+  el('readout').hidden=!st.labels||!p;
+  el('pin').textContent=p?.name||'';el('role').textContent=p?.why||'';
+  if(!st.labels||!p?.instrument)el('reading').textContent='';
+});
+Asset3D.attachMarker(viewer,{canvas:el('asset'),svg:el('leader')});
+viewer.on('readingchange',r=>{el('reading').textContent=r.value.toFixed(1)+' '+r.unit;});
+</script></html>

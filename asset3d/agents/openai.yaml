@@ -1,0 +1,4 @@
+interface:
+  display_name: "asset3d"
+  short_description: "Create inspectable animated 3D assemblies"
+  default_prompt: "Use $asset3d to build an interactive 3D cutaway of a coffee machine."
