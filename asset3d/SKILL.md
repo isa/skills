@@ -1,11 +1,11 @@
 ---
 name: asset3d
-description: Create and verify animated Three.js models of physical objects, machinery, lab experiments, biological systems and Earth processes. Use for /asset3d requests and interactive scientific cutaways. Deliver an offline viewer, native scene, GLB, FBX and Blender files.
+description: Create and verify animated Three.js cutaways of machines, objects, lab experiments, biological systems and Earth processes. Use for interactive 3D viewers and portable model exports.
 ---
 
 # Asset3D
 
-Interpret the text after `/asset3d` or `$asset3d` as the requested object, variant, and visual preferences. Generate the artifact in the user's workspace. Resolve `scripts/` relative to this skill. The renderer and model are reusable independently of the example interface.
+Interpret the text after `/asset3d` or `$asset3d` as the requested object, variant, and visual preferences. Generate the artifact in the user's workspace. In the commands below, replace `<skill>` with the directory containing this loaded `SKILL.md`, and quote the script path if it contains spaces. The renderer and model are reusable independently of the example interface.
 
 Run `python3 <skill>/scripts/generate.py 'a coffee machine'` from the target workspace. Pass the subject as one literal argument. Use `--out <file.html>` for a specific destination. Deliver the HTML, sibling `.scene` and model pack. Use `--html-only` for an explicit single-file request.
 
@@ -27,6 +27,8 @@ A fresh installation uses the agent running the skill. Invoke the generator norm
 
 Use a provider or model specified by the user for this invocation. Each person can also set a private default. A command-line choice takes precedence over `ASSET3D_PROVIDER`, which takes precedence over the saved preference. `--model` and `ASSET3D_MODEL` select a model ID. API credentials alone leave the active agent in charge. To return to the current agent for a single request, pass `--provider host`.
 
+In a Claude session, a request such as `/asset3d a coffee machine using this Claude model` selects `--provider host` even if the machine has a saved Qwen preference. Claude answers the generator's requests in that chat using its existing sign-in. Use `--provider anthropic` for an explicitly requested Anthropic API run.
+
 | Author | Configuration for direct generation |
 | --- | --- |
 | Current agent | The default in a new installation. Uses the active model and the host's existing sign-in. |
@@ -37,6 +39,17 @@ Use a provider or model specified by the user for this invocation. Each person c
 To save a private preference, run `python3 <skill>/scripts/generate.py --set-default-provider <provider>` with optional `--model` and `--base-url`. Use `--set-default-provider host` to restore the installation default. Provider settings live outside the shared skill in the user's Asset3D configuration directory. Existing scripts can also select an API endpoint using `ASSET3D_BASE_URL`.
 
 Generation uses Python 3.9+ and Node.js. New visual reviews use Chrome or Chromium. The default pack also uses Blender with the glTF and FBX tools (tested with Blender 4.5 LTS). Set `ASSET3D_CHROME` or `ASSET3D_BLENDER` to the executable if needed. Opening the resulting viewer needs only a WebGL 2 browser. The generator caches accepted designs by provider, model, prompt and references. Repack an existing `.scene` to reproduce that design independently of the model service.
+
+## Install in Claude
+
+**Local Claude Code.** Install the complete `asset3d` directory in `~/.claude/skills/` for all projects, or in a project's `.claude/skills/`. On macOS or Linux, an existing shared installation in `~/.agents/skills/asset3d` can supply both agents. Run these commands once, then check for `asset3d` in Claude Code's `/skills` menu.
+
+```sh
+mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
+ln -s "$HOME/.agents/skills/asset3d" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/"
+```
+
+**Claude.ai or the desktop Chat tab.** Enable code execution and file creation, then upload the skill ZIP under Plugins or Customize → Skills. Its top-level folder must be `asset3d/`, with `SKILL.md`, `scripts/` and `assets/` inside. From a checkout of the skills repository, `git archive -o asset3d.zip HEAD asset3d` produces that layout. In chat, ask “Use asset3d to make a coffee machine.” Generation and export use the tools available where that chat executes. [Claude's upload instructions](https://support.claude.com/en/articles/12512180-use-skills-in-claude)
 
 ## Model the actual subject
 
