@@ -121,6 +121,50 @@ class InspectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Unknown physical part bolt.+mounted'):
             compile_group(layout,'structure',"body('bolt','box',[0,0,0],[1,1,1],'steel');")
 
+    def test_coplanar_roller_chain_rejects_intersecting_strands(self):
+        drawing={'unitScale':{'sceneUnitsPerSourceUnit':1},'parts':[{'id':'belt','group':'drive','at':[0,0,0]}]}
+        program="rollerCircuit('belt','path',[{at:[0,0,0],teeth:20,winding:1},{at:[3,0,0],teeth:20,winding:SIGN}],.1,.03,.04,20);"
+        valid=compile_group(drawing,'drive',program.replace('SIGN','1'))
+        self.assertEqual(valid['tracks']['path']['segments'],80)
+        with self.assertRaisesRegex(ValueError,'crosses itself'):
+            compile_group(drawing,'drive',program.replace('SIGN','-1'))
+
+    def test_world_grid_preserves_open_hole_and_closes_cut_faces(self):
+        drawing={'unitScale':{'sceneUnitsPerSourceUnit':.1},'parts':[{'id':'slab','group':'structure','at':[4,0,2]}]}
+        program="""surfaceGrid('slab',3,3,(u,v)=>offsetUnits([4,0,2],[30*u,0,30*v]),'steel',
+            {thickness:fromUnits(2),omit:(u,v)=>u>1/3&&u<2/3&&v>1/3&&v<2/3});"""
+        piece=compile_group(drawing,'structure',program)['pieces']['slab'][0]
+        vertices,faces=piece['vertices'],piece['faces']
+        self.assertEqual(min(v[1] for v in vertices),-.2)
+        self.assertEqual(max(v[0] for v in vertices),3)
+        edges={}
+        for face in faces:
+            for a,b in zip(face,face[1:]+face[:1]):
+                edges[(a,b)]=edges.get((a,b),0)+1
+            points=[vertices[i] for i in face]
+            if all(p[1]==0 for p in points):
+                center=[sum(p[k] for p in points)/3 for k in (0,2)]
+                self.assertFalse(all(1<x<2 for x in center))
+        self.assertTrue(all(n==1 and edges.get((b,a))==1 for (a,b),n in edges.items()))
+
+    def test_unit_drawing_uses_named_world_anchors_once(self):
+        drawing={'unitScale':{'sceneUnitsPerSourceUnit':.005},'landmarks':{'fixture':[2,3,0]},
+                 'parts':[{'id':'beam','group':'structure','at':[2,3,0]}]}
+        code="""drawForms('beam',[{id:'rib',shape:'rod',a:[0,0,-50],b:[0,0,50],diameter:9},
+              {id:'seat',shape:'sweep',axis:'x',stations:[[-10,3,4],[10,3,4]]}],{origin:'fixture',mat:'steel'});"""
+        parts=compile_group(drawing,'structure',code)['pieces']['beam']
+        self.assertEqual(parts[0]['size'],[.045,.5,.045])
+        self.assertEqual(parts[0]['at'],[0,0,0])
+        self.assertEqual(parts[1]['featureName'],'seat')
+
+    def test_instrument_precision_preserves_distinct_states(self):
+        script=(ROOT/'assets/dials.js').read_text()+"""
+          const meter={min:0,max:2,samples:[[0,1.0913],[1,1.130]]};
+          const precise={...meter,decimals:3};
+          console.log(JSON.stringify([meter,precise].map(m=>m.samples.map(([,v])=>AssemblyDial.formatReading(m,v)))));"""
+        result=subprocess.run(['node'],input=script,capture_output=True,text=True,check=True)
+        self.assertEqual(json.loads(result.stdout),[['1.09','1.13'],['1.091','1.130']])
+
     def test_compiled_motion_rejects_a_reversed_transmission(self):
         code="""group('s','drive');part('a','Rotor','Carries the wheel.',[0,0,0],'s','rim',{motion:{kind:'spin',axis:'z',rate:-1}});
         part('b','Axle','Supports the shaft.',[0,0,0],'s','axle',{shell:true});
@@ -135,3 +179,13 @@ class InspectionTests(unittest.TestCase):
         test['range']=[-1.01,-.99]
         right=run()
         self.assertEqual(right.returncode,0,right.stderr)
+
+    def test_local_profile_measures_only_the_fitted_member(self):
+        layout={'unitScale':{'sceneUnitsPerSourceUnit':1},'parts':[{'id':'beam','at':[0,0,0],'group':'rails'}]}
+        profile={'id':'rail-thickness','kind':'section-span','a':{'part':'beam'},'at':[0,0,0],
+                 'normal':[1,0,0],'direction':[0,1,0],'radius':.5,'phases':[0],'range':[.29,.31]}
+        spec={'tests':[profile],'proportions':[]}
+        code="body('beam','box',[0,0,0],[3,.3,.2],'steel');body('beam','box',[0,2,0],[3,1,1],'steel');"
+        compile_group(layout,'rails',code,spec)
+        with self.assertRaisesRegex(ValueError,'rail-thickness'):
+            compile_group(layout,'rails',code.replace('3,.3,.2','3,.03,.2'),spec)

@@ -13,7 +13,7 @@ def replay(scene):
     if record.get('mode')!='model-programs':
         raise ValueError('This model uses supplied geometry or predates geometry authorship records')
     construction=scene['construction']
-    if construction['version']!=1:raise ValueError('Unsupported construction API')
+    if construction['version'] not in (1,2):raise ValueError('Unsupported construction API')
     layout=construction['layout']
     calculation=layout.get('calculationProgram')
     bindings=layout.get('calculationInputs')
@@ -28,7 +28,7 @@ def replay(scene):
         name=group['id']
         program=construction['programs'][name]
         if record['groups'][name]!=program['receipt']:raise ValueError('Group receipt mismatch for '+name)
-        groups[name]=compile_group(layout,name,program['code'])
+        groups[name]=compile_group(layout,name,program['code'],construction_version=construction['version'])
     rebuilt=combine(layout,groups)
     expected=record['geometrySHA256']
     if any(fingerprint({k:v.get(k) for k in FIELDS})!=expected for v in (scene,rebuilt)):

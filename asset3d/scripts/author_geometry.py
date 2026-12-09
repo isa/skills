@@ -28,7 +28,14 @@ def store(path, value):
 
 
 def author_format(stage):
-    if stage.startswith("construct-") or stage in ("dimensioned-layout-program","amend-layout-program"):
+    if stage=="dimensioned-profile-drawing":
+        def numbers(count):
+            return {"type":"array","items":{"type":"number"},"minItems":count,"maxItems":count}
+        properties={"id":{"type":"string"},"material":{"type":"string"},"color":{"type":"string"},
+                    "side":numbers(3),"stations":{"type":"array","items":numbers(5),"minItems":2}}
+        feature={"type":"object","properties":properties,"required":list(properties),"additionalProperties":False}
+        fields={"features":{"type":"array","items":feature,"minItems":1}}
+    elif stage.startswith("construct-") or stage in ("dimensioned-layout-program","amend-layout-program"):
         fields={"code":{"type":"string"}}
     elif stage=="source-questions":
         field={"type":"array","items":{"type":"string"}}
@@ -65,6 +72,11 @@ def patch_program(author,stage,program,error,task,folder):
     for attempt in range(3):
         payload={'stage':stage,'group':task.get('group'),'finding':issue,'source':task.get('source',{}),'numberedProgram':'\n'.join(str(i+1)+' | '+line for i,line in enumerate(lines)),
                  'coordinateHelper':'In a layout program, joint(aId,bId,worldContact) computes both native local attachment coordinates. Add it after registering both parts.' if 'layout' in stage else 'Use world coordinates in body, rod, lathe, tube and sweep. put accepts part-local coordinates.'}
+        if 'layout' not in stage:
+            payload['signatures']=['withPart(partId,()=>{...})','body(id,shape,worldCenter,size,material,rotation,extra)',
+                'rod(id,worldStart,worldEnd,diameter,material,extra)','sweep(id,[{at:worldPoint,rx:halfWidth,ry:halfDepth},...],material,side,sides,extra)',
+                'tube(id,worldPoints,radius,material,extra)','lathe(id,worldCenter,[[radius,axialPosition],...],material,rotation,extra)',
+                'local(id,worldPoint)','fromUnits(sourceLengthOrVector)','offsetUnits(worldPoint,sourceOffset)']
         key=fingerprint([author.provider,author.model,instructions,payload])
         cached=folder/'patches'/(key+'.json')
         if cached.is_file():
@@ -90,6 +102,10 @@ def patch_program(author,stage,program,error,task,folder):
                 boundary=line
             code='\n'.join(corrected)
             if code==program:raise ValueError('No program change was made')
+            syntax=subprocess.run(['node','--check'],input='function authored(){\n'+code+'\n}',text=True,capture_output=True,timeout=10)
+            if syntax.returncode:
+                message=syntax.stderr.split('    at ',1)[0].strip()
+                raise ValueError('Your edits produced invalid JavaScript. Recheck the original line numbers and include complete delimiters. '+message[:450])
             return code
         except (ValueError,TypeError,KeyError) as exc:
             issue=str(error)+'; patch application previously failed: '+str(exc)
@@ -161,7 +177,12 @@ def answer_request(author,stage,instructions,task,budget,images,check,inputs,key
 
 
 def source_data(reference):
-    return {k:v for k,v in reference.items() if k not in ('rig','figures','inspection','geometryAuthorship','resumeLayout')}
+    return {k:v for k,v in reference.items() if k not in ('rig','figures','inspection','geometryAuthorship','resumeLayout','resumeGroups')}
+
+
+def retains_sources(original, current):
+    """Preserve all zero-based evidence citations when adding a later source."""
+    return isinstance(original,list) and bool(original) and current[:len(original)]==original
 
 
 def images_for(reference, base):
@@ -295,7 +316,7 @@ def layout(author,subject,reference,base,feedback=None):
         if request['model']!=author.model or request['provider']!=author.provider or request['stage'] not in ('dimensioned-layout-program','repair-layout-program'):
             raise ValueError('This checkpoint must come from the same geometry author and a layout-program stage')
         original_evidence=request['input'].get('source',{}).get('sources',[])
-        if original_evidence!=reference['sources']:raise ValueError('The checkpoint uses different source documents')
+        if not retains_sources(original_evidence,reference['sources']):raise ValueError('The checkpoint uses different source documents')
         reply=json.loads((folder/'accepted.json').read_text())
         key=checkpoint
         try:check_program(reply)
@@ -322,8 +343,8 @@ def layout(author,subject,reference,base,feedback=None):
     return compiled,key
 
 
-def compile_group(drawing, group_id, program):
-    task=json.dumps({'layout':drawing,'group':group_id,'code':program})
+def compile_group(drawing, group_id, program, inspection=None, construction_version=2):
+    task=json.dumps({'layout':drawing,'group':group_id,'code':program,'inspection':inspection,'constructionVersion':construction_version})
     result=subprocess.run(['node',str(HERE/'compile-group.cjs')],input=task,capture_output=True,
                           text=True,timeout=35)
     if result.returncode:raise ValueError(result.stderr.strip()[-1400:])
@@ -334,6 +355,20 @@ def compile_group(drawing, group_id, program):
     for part,pieces in group['pieces'].items():
         for i,piece in enumerate(pieces):validate_piece(piece,part+' piece '+str(i))
     return group
+
+
+def group_checkpoint(author,reference,group,receipt):
+    if not isinstance(receipt,str) or not re.fullmatch('[0-9a-f]{64}',receipt):
+        raise ValueError('A geometry group checkpoint needs a local receipt ID')
+    folder=author.work/'geometry-author'/receipt
+    request=json.loads((folder/'request.json').read_text())
+    if request.get('model')!=author.model or request.get('provider')!=author.provider or request.get('stage')!='construct-'+group:
+        raise ValueError('Resume '+group+' using its construction receipt from the selected model')
+    evidence=request.get('input',{}).get('source',{}).get('sources')
+    if not retains_sources(evidence,reference['sources']):raise ValueError(group+' checkpoint uses different source documents')
+    program=json.loads((folder/'accepted.json').read_text())
+    if not isinstance(program.get('code'),str):raise ValueError('Geometry checkpoint is missing its original program')
+    return {'code':program['code'],'receipt':receipt}
 
 
 def write_group(author,subject,ref,base,drawing,group,prior=None,findings=None):
@@ -348,10 +383,92 @@ def write_group(author,subject,ref,base,drawing,group,prior=None,findings=None):
     if findings:task.update(previousCode=prior,findings=findings)
     compiled={}
     def check(reply):
-        compiled.update(compile_group(drawing,name,reply['code']))
+        compiled.update(compile_group(drawing,name,reply['code'],ref['inspection']))
     answer,key=ask(author,'construct-'+name,(HERE/'program.txt').read_text(),task,8500,
                    images_for(ref,base),check)
     return {'code':answer['code'],'receipt':key},compiled
+
+
+def write_components(author, subject, reference, drawing, group, assignments, finding=''):
+    """Split an assembly at real part boundaries while keeping its signed world drawing."""
+    ids = {p['id'] for p in drawing['parts'] if p['group'] == group}
+    listed = [pid for item in assignments for pid in item['parts']]
+    if set(listed) != ids or len(listed) != len(ids):
+        raise ValueError('Each assigned part must have exactly one geometry authoring step')
+    api = (HERE / 'program.txt').read_text()
+    instructions = (api + '\nAuthor the assigned parts only. Keep the program compact. Use a shared function for '
+                    'mirror images or repeated equipment. Put each distinct part ID inside withPart. '
+                    'Use fromUnits and offsetUnits to keep source dimensions distinct from world coordinates.')
+    blocks, receipts = [], []
+    for item in assignments:
+        component_ids = set(item['parts'])
+        local_drawing = {**drawing, 'parts':[
+            {**p, 'group':group if p['id'] in component_ids else None} for p in drawing['parts']]}
+        task = {'subject': subject, 'group': group, 'component': item, 'finding': finding,
+                'source': source_data(reference), 'unitScale': drawing['unitScale'],
+                'landmarks':drawing['landmarks'], 'dimensions':drawing.get('dimensions',{}),
+                'parts':[{k:v for k,v in p.items() if k in ('id','at','parent','form','why','motion')}
+                         for p in drawing['parts'] if p['id'] in component_ids]}
+        def check(reply):
+            compile_group(local_drawing, group, reply['code'], reference['inspection'])
+        if item.get('method')=='profiles':
+            answer,receipt=write_profiles(author,local_drawing,group,item['parts'],task,check)
+        else:
+            try:
+                answer, receipt = ask(author, 'construct-'+group+'-component', instructions, task, 3600, check=check)
+            except (ValueError,KeyError,TypeError) as exc:
+                if len(component_ids)!=1:raise
+                decision,_=ask(author,'choose-component-repair',
+                    'Can all required surfaces of this one part be constructed from connected, swept solid cross sections '
+                    'without losing a required aperture, articulation, dial scale or changing topology? '
+                    'Return {"profileDrawing":true or false,"reason":"explain the actual surface requirement"}.',
+                    {**task,'previousError':str(exc)},300)
+                if decision.get('profileDrawing') is not True:raise
+                answer,receipt=write_profiles(author,local_drawing,group,item['parts'],task,check)
+        blocks.append('{\n'+answer['code']+'\n}')
+        receipts.append(receipt)
+    program = '\n'.join(blocks)
+    compiled = compile_group(drawing, group, program, reference['inspection'])
+    entry = {'stage':'construct-'+group,'provider':author.provider,'model':author.model,
+             'input':{'source':{'sources':reference['sources']},'group':group,
+                      'componentReceipts':receipts,'assignments':assignments}}
+    key = fingerprint([entry, program])
+    folder = author.work / 'geometry-author' / key
+    store(folder/'request.json',entry)
+    store(folder/'accepted.json',{'code':program})
+    return {'code':program,'receipt':key},compiled
+
+
+def profile_program(part_id, drawing):
+    """Encode the model's original cross sections on a common source-unit datum."""
+    features=drawing['features']
+    if len({f['id'] for f in features})!=len(features):raise ValueError('Give each physical feature its own name')
+    forms=[]
+    for f in features:
+        stations=[[row[:3],*row[3:]] for row in f['stations']]
+        if any(len(row)!=5 or min(row[3:])<=0 for row in f['stations']):
+            raise ValueError(f['id']+' requires stations [x,y,z,positive half width,positive half depth]')
+        forms.append({'id':f['id'],'shape':'sweep','mat':f['material'],'side':f['side'],
+                      'extra':{'color':f['color']},'stations':stations})
+    args=[part_id,forms,{'origin':part_id}]
+    return 'drawForms('+','.join(json.dumps(arg,ensure_ascii=False,separators=(',',':')) for arg in args)+');'
+
+
+def write_profiles(author,drawing,group,part_ids,task,check):
+    if len(part_ids)!=1:raise ValueError('A profile table uses one registered part datum')
+    name=part_ids[0]
+    origin=next(p['at'] for p in drawing['parts'] if p['id']==name)
+    scale=drawing['unitScale']['sceneUnitsPerSourceUnit']
+    points={key:[(x-o)/scale for x,o in zip(pos,origin)] for key,pos in drawing['landmarks'].items()}
+    instructions=('Author a dimensioned drawing of this real component from the evidence. Every feature is a solid '
+      'swept through its own list of [x,y,z,halfWidth,halfDepth] sections. All five numbers are source-unit lengths. '
+      'The registered part pivot is the origin and the supplied landmarks already use this local source-unit frame. '
+      'Use a three-number side vector across the first radius. Use real thickness, actual supports, semantic material '
+      'keys and a six-digit hex color. Preserve measured interfaces and the visible profile in each view.')
+    def validate(value):check({'code':profile_program(name,value)})
+    answer,key=ask(author,'dimensioned-profile-drawing',instructions,
+                   {**task,'part':name,'sourceUnit':drawing['unitScale'].get('sourceUnit'),'localLandmarks':points},2800,check=validate)
+    return {'code':profile_program(name,answer)},key
 
 
 def combine(drawing,groups):
@@ -375,7 +492,7 @@ def combine(drawing,groups):
     return result
 
 
-def revision(author,recipe,findings):
+def revision(author,recipe,findings,images=()):
     request={'subject':recipe['subject'],'layout':recipe['layout'],'findings':findings,
              'groups':[g['id'] for g in recipe['layout']['groups']]}
     directions=('Diagnose the measured or rendered discrepancies in this specific draft. Return {"groups":["affected-group-id"],'
@@ -387,10 +504,10 @@ def revision(author,recipe,findings):
     def check(x):
         if type(x.get('layoutChange')) is not bool or not x.get('instructions') or not x.get('groups') or not set(x['groups'])<=valid:
             raise ValueError('Give actual group IDs and a specific repair')
-    return ask(author,'diagnose-geometry',directions,request,2000,check=check)[0]
+    return ask(author,'diagnose-geometry',directions,request,2000,images,check)[0]
 
 
-def construct(author,subject,ref,base,verify,prior=None,findings=None):
+def construct(author,subject,ref,base,verify,prior=None,findings=None,review_images=()):
     base=Path(base)
     copied={**ref,'figures':[{**r,'file':str((base/r['file']).resolve())} for r in ref.get('figures',[])]}
     initial={'subject':subject,'reference':copied,'model':author.model,'provider':author.provider,'programs':{}}
@@ -399,7 +516,7 @@ def construct(author,subject,ref,base,verify,prior=None,findings=None):
         raise ValueError('Resume geometry repair with the model that authored this scene')
     findings=findings or []
     for step in range(5):
-        correction=revision(author,recipe,findings) if findings and recipe.get('layout') else None
+        correction=revision(author,recipe,findings,review_images if step==0 else ()) if findings and recipe.get('layout') else None
         redraw=not recipe.get('layout') or (correction and correction['layoutChange'])
         if redraw:
             past={'layout':recipe.get('layout'),'findings':findings,'instruction':correction} if correction else None
@@ -411,14 +528,26 @@ def construct(author,subject,ref,base,verify,prior=None,findings=None):
         def draw_group(g):
             name=g['id']
             last=recipe['programs'].get(name)
+            if not last and not findings and ref.get('resumeGroups',{}).get(name):
+                last=group_checkpoint(author,ref,name,ref['resumeGroups'][name])
             update=bool(correction and name in correction['groups'])
             try:
-                if last and not update:
-                    return name,last,compile_group(drawing,name,last['code']),None
                 notes={'diagnosis':correction,'measured':findings} if correction else None
+                if last and not update:
+                    try:return name,last,compile_group(drawing,name,last['code'],ref['inspection']),None
+                    except (ValueError,KeyError,TypeError) as checkpoint_error:
+                        notes={'checkpointFinding':str(checkpoint_error),'instruction':'Repair your source program against the current calculated drawing.'}
                 program,compiled=write_group(author,subject,ref,base,drawing,g,last['code'] if last else None,notes)
                 return name,program,compiled,None
             except (ValueError,KeyError,TypeError) as exc:
+                members=[p for p in drawing['parts'] if p['group']==name]
+                if len(members)>1:
+                    assignments=[{'parts':[p['id']],'form':p['form'],'interfaces':g.get('instructions','')} for p in members]
+                    try:
+                        program,compiled=write_components(author,subject,ref,drawing,name,assignments,str(exc))
+                        return name,program,compiled,None
+                    except (ValueError,KeyError,TypeError) as member_error:
+                        return name,None,None,str(member_error)
                 return name,None,None,str(exc)
         assignments=drawing['groups']
         # The host answers one request at a time. Direct providers can construct independent assemblies together.
@@ -449,7 +578,7 @@ def construct(author,subject,ref,base,verify,prior=None,findings=None):
             'groups':{name:v['receipt'] for name,v in recipe['programs'].items()},
             'geometrySHA256':fingerprint({k:artifact.get(k) for k in ('parts','tracks','drives','period','stages','checks','instruments','playback')})}
         artifact['authorship']['research']=ref.get('researchReceipts',[])
-        artifact['construction']={'version':1,'layout':drawing,'programs':recipe['programs']}
+        artifact['construction']={'version':2,'layout':drawing,'programs':recipe['programs']}
         artifact['summary']=ref.get('summary') or ref['facts']
         return artifact
     raise ValueError('The selected model still has unresolved construction findings. '+json.dumps(findings)[:1500]+
@@ -469,9 +598,9 @@ def read_recipe(author,key):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
-def repair(author,scene,findings,verify):
+def repair(author,scene,findings,verify,review_images=()):
     old=read_recipe(author,scene['authorship']['recipe'])
-    generated=construct(author,old['subject'],old['reference'],Path.cwd(),verify,scene['authorship']['recipe'],findings)
+    generated=construct(author,old['subject'],old['reference'],Path.cwd(),verify,scene['authorship']['recipe'],findings,review_images)
     result=dict(scene)
     for k in ('parts','tracks','drives','period','stages','checks','instruments','playback','finishes','steps'):
         result.pop(k,None)

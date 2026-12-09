@@ -2,7 +2,7 @@
 import math
 import re
 
-MATERIALS = set("enamel light cream ink graphite steel silver copper brass wood rubber glass water coffee red coral blue teal amber".split())
+MATERIALS = set("enamel light cream ink graphite steel silver aluminum aluminium copper brass wood rubber glass water coffee red coral blue teal amber".split())
 FAMILIES = {"espresso", "planetary", "engine", "heart", "microscope", "custom"}
 FINISHES = {"sage", "cream", "cobalt", "brick", "plum", "ochre", "graphite"}
 SHAPES = {"box", "cylinder", "ellipsoid", "ring", "gear", "internalGear", "tube", "lathe", "outline", "loft", "mesh", "dial", "chainLink"}
@@ -102,7 +102,8 @@ def validate_piece(piece, label):
     require(isinstance(piece, dict), label + " must be an object")
     shape = piece.get("shape")
     require(shape in SHAPES, label + " has an unknown shape")
-    require(piece.get("mat") in MATERIALS, label + " has an unknown material")
+    require(isinstance(piece.get("mat"),str) and piece["mat"] in MATERIALS, label+" has unknown material "+repr(piece.get("mat"))+
+            ". Choose "+", ".join(sorted(MATERIALS))+". Set color separately for the pigment.")
     if "color" in piece:
         require(isinstance(piece["color"],str) and re.fullmatch(r"#[0-9a-fA-F]{6}",piece["color"]),label+" color must be #RRGGBB")
     for k, lim in (("at", 24), ("rot", 720)):
@@ -259,6 +260,7 @@ def validate(scene):
     require(isinstance(instruments, dict), "instruments must be a map of scales")
     for key, d in instruments.items():
         words(d.get("unit"), 1, 12, "dial unit")
+        if "decimals" in d:require(type(d["decimals"]) is int and 0<=d["decimals"]<=6,"Choose 0–6 decimal places for "+key)
         numeric(d.get("min"), -1e8, 1e8, "scale minimum")
         numeric(d.get("max"), d["min"]+1e-8, 1e8, "scale maximum")
         marks = sequence(d.get("marks"), 2, 7, "legible major dial markings")

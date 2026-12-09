@@ -44,6 +44,6 @@ viewer.on('statechange',st=>{
   if(!st.labels||!p?.instrument)el('reading').textContent='';
 });
 Asset3D.attachMarker(viewer,{canvas:el('asset'),svg:el('leader')});
-viewer.on('readingchange',r=>{el('reading').textContent=r.value.toFixed(1)+' '+r.unit;});
+viewer.on('readingchange',r=>{el('reading').textContent=r.formatted+' '+r.unit;});
 })().catch(error=>{document.getElementById('role').textContent=error.message;document.getElementById('readout').hidden=false;});
 </script></html>

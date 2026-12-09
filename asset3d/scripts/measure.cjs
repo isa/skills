@@ -6,8 +6,9 @@ const M = require('../assets/motion.js');
 const G = require('../assets/geometry.js');
 const {MeshBVH} = require('./mesh-distance.cjs');
 const triangleIslands = require('./mesh-islands.cjs');
+const sectionSpan = require('./section-span.cjs');
 
-function measure(scene, plan, {kinematicsOnly=false}={}) {
+function measure(scene, plan, {kinematicsOnly=false,partial=false,component=false}={}) {
   const rig = M.rig(scene), parts = new Map(scene.parts.map(p => [p.id, p]));
   const pieces = new Map(), updates = [];
   function part(id) {
@@ -16,7 +17,8 @@ function measure(scene, plan, {kinematicsOnly=false}={}) {
   }
   function selected(ref) {
     const frame = part(ref.part), specs = parts.get(ref.part).pieces;
-    const indices = ref.pieces ?? (ref.piece === undefined ? specs.map((_,i)=>i) : [ref.piece]);
+    const indices = ref.featureName!==undefined?specs.flatMap((p,i)=>p.featureName===ref.featureName?[i]:[]):
+      ref.pieces ?? (ref.piece === undefined ? specs.map((_,i)=>i) : [ref.piece]);
     if (!indices.length) throw Error('Empty mesh selection on '+ref.part);
     return indices.map(i => {
       if (!Number.isInteger(i) || !specs[i]) throw Error('Missing mesh '+ref.part+'['+i+']');
@@ -219,7 +221,7 @@ function measure(scene, plan, {kinematicsOnly=false}={}) {
   function run(c){
     const phases=c.phases||[0,.125,.25,.375,.5,.625,.75,.875,1];
     const samples=[];
-    const a=['seat','clearance'].includes(c.kind)?selected(c.a):null;
+    const a=['seat','clearance','section-span'].includes(c.kind)?selected(c.a):null;
     const b=['seat','clearance'].includes(c.kind)?selected(c.b):null;
     const spans=c.kind==='span'?[dimension({...c.a,axis:c.axis}),c.b?dimension({...c.b,axis:c.relativeAxis||c.axis}):()=>1]:null;
     if(a&&b&&a.some(mesh=>b.includes(mesh)))throw Error('The two mesh selections overlap');
@@ -256,6 +258,7 @@ function measure(scene, plan, {kinematicsOnly=false}={}) {
             v=Math.max(mounted(a,anchor),mounted(b,anchor));break;
           }
           case 'clearance': v=separation(a,b);break;
+          case 'section-span': v=sectionSpan(a,part(c.a.part),c);break;
           case 'span': v=spans[0]()/spans[1]();break;
           case 'distance':v=point(c.a).distanceTo(point(c.b));break;
           case 'reading':v=quantity(c.a,t);break;
@@ -277,6 +280,10 @@ function measure(scene, plan, {kinematicsOnly=false}={}) {
     return {id:c.id,kind:c.kind,pass:!failed,range:c.range,min:Math.min(...samples.map(s=>s.value)),max:Math.max(...samples.map(s=>s.value)),...(failed?{firstFailure:failed}:{})};
   }
   function checked(id,kind,fn){try{return fn();}catch(e){return {id,kind,pass:false,error:e.message};}}
+  if(partial)return [
+    ...(plan.proportions||[]).map(p=>checked(p.id,'proportion',()=>proportion(p))),
+    ...plan.tests.map(c=>checked(c.id,c.kind,()=>run(c))),
+  ];
   if(kinematicsOnly){
     const kinds=['turns','reading','relation','distance','period','excursion','excursion-ratio'];
     return plan.tests.filter(c=>kinds.includes(c.kind)).map(c=>checked(c.id,c.kind,()=>run(c)));
@@ -285,7 +292,7 @@ function measure(scene, plan, {kinematicsOnly=false}={}) {
     ...plan.proportions.map(p=>checked(p.id,'proportion',()=>proportion(p))),
     ...(plan.projected||[]).map(c=>checked(c.id,'source-projection',()=>projected(c))),
     checked('support-network','connectivity',()=>connected(plan.supports)),
-    checked('operating-response','motion',changingResponse),
+    ...(component?[]:[checked('operating-response','motion',changingResponse)]),
     checked('dial-surface','coplanar-artwork',dialSurfaces),
     ...plan.tests.map(c=>checked(c.id,c.kind,()=>run(c))),
   ];
@@ -293,7 +300,9 @@ function measure(scene, plan, {kinematicsOnly=false}={}) {
 module.exports=measure;
 if(require.main===module){
   const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
-  const scene=read(process.argv[2]),plan=process.argv[3]?read(process.argv[3]):scene.inspection;
-  const report=measure(scene,plan);process.stdout.write(JSON.stringify(report,null,2)+'\n');
+  const args=process.argv.slice(2).filter(a=>a!=='--component');
+  const scene=read(args[0]),plan=args[1]?read(args[1]):scene.inspection;
+  const report=measure(scene,plan,{component:process.argv.includes('--component')});
+  process.stdout.write(JSON.stringify(report,null,2)+'\n');
   if(report.some(r=>!r.pass))process.exitCode=1;
 }

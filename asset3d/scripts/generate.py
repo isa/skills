@@ -172,7 +172,7 @@ def apply_edits(scene, report):
 def review_assembly(author,prompt,reference,candidate):
     verify_assembly(candidate)
     evidence=json.dumps({"request":prompt,"reference":{k:v for k,v in reference.items() if k!="rig"},
-                         "scene":gauntlet.compact_meshes(candidate)},ensure_ascii=False)
+                         "scene":gauntlet.compact_meshes(candidate,summarize_samples=True)},ensure_ascii=False)
     expected={p["id"]:len(p["pieces"]) for p in candidate["parts"]}
     def check(report):
         if type(report.get("approved")) is not bool:
@@ -278,7 +278,7 @@ def make_scene(prompt, author, reference, reference_dir=None):
     }
     finishes = {"sage":"#79a890","cream":"#e9cf92","cobalt":"#477dbe","brick":"#bb674e","plum":"#946184","ochre":"#cca04d","graphite":"#616968"}
     assembly["view"]["theme"]["palette"] = {"enamel":finishes[assembly["finish"]],"light":"#cbd9cc",
-        "cream":"#f2e5ce","ink":"#28342f","graphite":"#47514c","steel":"#9aa6a8","silver":"#dae1e3",
+        "cream":"#f2e5ce","ink":"#28342f","graphite":"#47514c","steel":"#9aa6a8","silver":"#dae1e3","aluminum":"#bdc2c5","aluminium":"#bdc2c5",
         "copper":"#c58057","brass":"#dfad5f","wood":"#855337","rubber":"#343937","glass":"#d4e9dc",
         "water":"#55aeb1","coffee":"#563321","red":"#bb524d","coral":"#e88974","blue":"#5788a4",
         "teal":"#4a9589","amber":"#e9b460"}

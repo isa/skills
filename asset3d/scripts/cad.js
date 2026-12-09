@@ -9,6 +9,44 @@ const origins=Object.fromEntries(layout.parts.map(p=>[p.id,p.at]));
 const allowed=new Set(layout.parts.filter(p=>p.group===group).map(p=>p.id));
 const result={pieces:{},tracks:{},motions:{}};
 const ownerScope=[];
+const fromUnits=value=>Array.isArray(value)?value.map(n=>n*S):value*S;
+const offsetUnits=(worldPoint,sourceOffset)=>add(worldPoint,fromUnits(sourceOffset));
+function datum(anchor){
+  if(Array.isArray(anchor)&&anchor.length===1)return datum(anchor[0]);
+  if(typeof anchor==='string'){
+    const point=L[anchor]||origins[anchor];
+    if(!Array.isArray(point))throw Error('Unknown world landmark or part '+anchor);
+    return point.slice();
+  }
+  if(Array.isArray(anchor)&&anchor.length===4&&typeof anchor[0]==='string')
+    return offsetUnits(datum(anchor[0]),anchor.slice(1));
+  if(anchor&&Array.isArray(anchor.between)&&anchor.between.length===2&&Number.isFinite(anchor.t)){
+    const [a,b]=anchor.between.map(datum);
+    return offsetUnits(add(a,scale(sub(b,a),anchor.t)),anchor.offset||[0,0,0]);
+  }
+  throw Error('Invalid anchor '+JSON.stringify(anchor)+'. Every station needs its own name or ["name",dx,dy,dz] in source units, or {between:[start,end],t:fraction,offset:[dx,dy,dz]}. Available landmarks: '+Object.keys(L).join(', '));
+}
+function drawForms(partId,forms,defaults={}){
+  withPart(partId,()=>{
+    for(const f of forms){
+      const mat=f.mat||defaults.mat,attr={...defaults.extra,...f.extra};
+      if(!f.id)throw Error('Name each physical feature in the source-unit drawing');
+      const origin=f.origin||defaults.origin,axis=['x','y','z'].indexOf(f.axis||defaults.axis);
+      function point(anchor){
+        if(origin&&Array.isArray(anchor)&&anchor.length===3&&anchor.every(Number.isFinite))return offsetUnits(datum(origin),anchor);
+        if(origin&&axis>=0&&Number.isFinite(anchor)){
+          const v=[0,0,0];v[axis]=anchor;return offsetUnits(datum(origin),v);
+        }
+        return datum(anchor);
+      }
+      if(f.shape==='rod')rod(f.id,point(f.a),point(f.b),fromUnits(f.diameter),mat,attr);
+      else if(f.shape==='tube')tube(f.id,f.path.map(point),fromUnits(f.radius),mat,attr);
+      else if(f.shape==='sweep')sweep(f.id,f.stations.map(([station,rx,ry])=>({at:point(station),rx:fromUnits(rx),ry:fromUnits(ry)})),mat,f.side||[0,0,1],f.sides||16,attr);
+      else if(f.shape==='lathe')lathe(f.id,point(f.at),f.profile.map(fromUnits),mat,f.rot||zero,attr);
+      else body(f.id,f.shape,point(f.at),fromUnits(f.size),mat,f.rot||zero,attr);
+    }
+  });
+}
 function ownerOf(id){
   if(allowed.has(id))return id;
   if(!Object.prototype.hasOwnProperty.call(origins,id)&&typeof id==='string'&&id.length>0){
@@ -50,6 +88,41 @@ function tube(id,path,radius,mat,extra={}){
 function lathe(id,center,profile,mat,rot=zero,extra={}){
   return put(id,{shape:'lathe',at:local(id,center),profile,mat,rot,...extra});
 }
+function surfaceGrid(id,uSegments,vSegments,point,mat,options={}){
+  if(typeof mat!=='string')throw Error('surfaceGrid material needs a semantic key such as graphite. Set the pigment with {color:"#RRGGBB"} in the final options argument.');
+  if(![uSegments,vSegments].every(n=>Number.isInteger(n)&&n>0&&n<=120)||typeof point!=='function')
+    throw Error('A parametric surface needs 1–120 cells per axis and a world-point function');
+  const {thickness=0,omit=()=>false,flip=false,...appearance}=options;
+  if(!Number.isFinite(thickness)||thickness<0||typeof omit!=='function')throw Error('Use a nonnegative surface thickness and a cell mask function');
+  const vertices=[],faces=[],top=new Map(),border=new Map();
+  function vertex(i,j){
+    const key=j*(uSegments+1)+i;
+    if(!top.has(key)){
+      top.set(key,vertices.length);
+      vertices.push(local(id,point(i/uSegments,j/vSegments)));
+    }
+    return top.get(key);
+  }
+  function borderEdge(a,b){
+    const key=Math.min(a,b)+','+Math.max(a,b);
+    if(border.has(key))border.delete(key);else border.set(key,[a,b]);
+  }
+  for(let j=0;j<vSegments;j++)for(let i=0;i<uSegments;i++){
+    if(omit((i+.5)/uSegments,(j+.5)/vSegments))continue;
+    const a=vertex(i,j),b=vertex(i+1,j),c=vertex(i+1,j+1),d=vertex(i,j+1);
+    faces.push([a,d,b],[b,d,c]);
+    if(thickness){borderEdge(a,d);borderEdge(d,c);borderEdge(c,b);borderEdge(b,a);}
+  }
+  if(!faces.length)throw Error('The surface mask removed every cell');
+  if(thickness){
+    const n=vertices.length,topFaces=faces.length;
+    for(let i=0;i<n;i++)vertices.push(add(vertices[i],[0,-thickness,0]));
+    for(let i=0;i<topFaces;i++){const [a,b,c]=faces[i];faces.push([c+n,b+n,a+n]);}
+    for(const [a,b] of border.values())faces.push([b,a,a+n],[b,a+n,b+n]);
+  }
+  if(flip)for(const face of faces)face.reverse();
+  return put(id,{shape:'mesh',mat,vertices,faces,...appearance});
+}
 function batch(id,draw){
   const owner=ownerOf(id),items=result.pieces[owner]??=[];
   const start=items.length;
@@ -59,7 +132,8 @@ function batch(id,draw){
 }
 function rollerCircuit(id,key,pulleys,pitch,width,height,advance){
   // Pulleys in travel order, in the same world XY plane. A positive winding is clockwise.
-  const xy=pulleys.map(p=>p.at), r=pulleys.map(p=>p.teeth*pitch/TAU), w=pulleys.map(p=>p.winding);
+  const xy=pulleys.map(p=>p.at), w=pulleys.map(p=>p.winding);
+  const r=pulleys.map(p=>constructionVersion===1?p.teeth*pitch/TAU:pitch/(2*Math.sin(Math.PI/p.teeth)));
   if(new Set(xy.map(p=>p[2].toFixed(6))).size!==1)throw Error('All pulley centers must share a plane');
   const entry=[],exit=[],pts=[];
   for(let i=0;i<xy.length;i++){
@@ -81,6 +155,14 @@ function rollerCircuit(id,key,pulleys,pitch,width,height,advance){
       if(s)distance+=Math.hypot(...sub(p,pts[pts.length-1]));
       pts.push(p);
     }
+  }
+  // A coplanar roller chain cannot pass through itself. Winding determines the tangent branch.
+  const orient=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+  for(let i=0;constructionVersion>=2&&i<pts.length;i++)for(let j=i+2;j<pts.length;j++){
+    if(i===0&&j===pts.length-1)continue;
+    const a=pts[i],b=pts[(i+1)%pts.length],c=pts[j],d=pts[(j+1)%pts.length];
+    if(orient(a,b,c)*orient(a,b,d)<-1e-12&&orient(c,d,a)*orient(c,d,b)<-1e-12)
+      throw Error('The coplanar chain crosses itself. Correct the tangent branches by checking pulley order, winding signs and the actual return-guide locations.');
   }
   distance+=Math.hypot(...sub(pts[0],pts[pts.length-1]));
   const count=2*Math.round(distance/(2*pitch));

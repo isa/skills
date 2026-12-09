@@ -35,6 +35,13 @@ function inspectRest(layout, inspection){
       verified.add(p.id);
     }
     for(const p of layout.parts)visit(p);
+    for(const p of layout.parts){
+      const move=p.motion;
+      if(move?.kind==='drive'&&!layout.drives?.[move.channel]?.samples)
+        throw Error(p.id+' refers to missing drive samples for '+move.channel+'. Register the channel in the shared out.drives.');
+      if(move?.kind==='dialNeedle'&&!layout.instruments?.[move.instrument]?.samples)
+        throw Error(p.id+' refers to missing instrument samples for '+move.instrument);
+    }
     const specs=layout.parts.map(p=>({...p,at:p.parent?p.at.map((v,i)=>v-parts.get(p.parent).at[i]):p.at}));
     const rig=M.rig({...layout,parts:specs});
     rig.tick(0);
@@ -69,6 +76,10 @@ function inspectRest(layout, inspection){
   }
   for(const t of inspection?.tests||[]){
     if(t.phases&&!t.phases.includes(0))continue;
+    for(const ref of [t.a,t.b].filter(Boolean)){
+      if(ref.instrument&&!layout.instruments?.[ref.instrument])failures.push(t.id+' reads missing instrument '+ref.instrument);
+      if(ref.drive&&!layout.drives?.[ref.drive])failures.push(t.id+' reads missing drive '+ref.drive);
+    }
     const a=scalar(t.a),b=scalar(t.b);
     let value;
     if(t.kind==='span'&&t.a?.between&&(!t.b||t.b.between)&&a!==undefined)value=a/(t.b?b:1);
@@ -93,13 +104,19 @@ function inspectRest(layout, inspection){
   const badFinishes=Object.entries(layout.finishes||{}).filter(([,v])=>!v||Object.keys(v).some(k=>!['roughness','metalness','pattern'].includes(k)));
   if(badFinishes.length)failures.push('out.finishes only accepts roughness, metalness and pattern. Put color on a mesh or in the semantic palette. Invalid finishes: '+badFinishes.map(([k])=>k).join(', '));
   if(layout.tracks&&(typeof layout.tracks!=='object'||Array.isArray(layout.tracks)))failures.push('out.tracks requires a map keyed by track ID. The group helper rollerCircuit creates a fully occupied chain including links and wrap arcs.');
-  if(layout.motionSolved===true&&!failures.length){
+  const explicit=id=>{
+    for(let p=parts.get(id);p;p=parts.get(p.parent))if(p.motion)return true;
+    return false;
+  };
+  const complete=ref=>ref&&(ref.instrument?!!layout.instruments?.[ref.instrument]:ref.drive?!!layout.drives?.[ref.drive]:ref.between?ref.between.every(complete):explicit(ref.part));
+  const witnessed=(inspection?.tests||[]).filter(t=>t.kind==='turns'?explicit(t.part):complete(t.a)&&(!t.b||complete(t.b)));
+  if((layout.motionSolved===true||witnessed.length)&&!failures.length){
     const specs=layout.parts.map(p=>({...p,pieces:[],at:p.parent?p.at.map((v,i)=>v-parts.get(p.parent).at[i]):p.at}));
     const scene={...layout,parts:specs};
-    const tests=require('./measure.cjs')(scene,inspection,{kinematicsOnly:true});
+    const tests=require('./measure.cjs')(scene,layout.motionSolved===true?inspection:{tests:witnessed},{kinematicsOnly:true});
     for(const t of tests)if(!t.pass)failures.push(t.id+' failed over the operating cycle: '+JSON.stringify(t.firstFailure||t.error));
     const constraints=scene.checks.filter(c=>['joint','slider','axialGap'].includes(c.kind));
-    if(constraints.length)try{
+    if(layout.motionSolved===true&&constraints.length)try{
       require('../assets/check.cjs').verify({...scene,checks:constraints});
     }catch(e){failures.push(e.message);}
   }
@@ -117,8 +134,25 @@ async function run(){
       ownKeys(t){for(const k of Object.keys(t))used[name].add(k);return Reflect.ownKeys(t);}
     });}
     const inputs={unitScale:raw.unitScale,source:watch('source'),inspection:watch('inspection')};`;
-  const src='(function(){"use strict";'+preamble+'\n'+api+'\n(function(){\n'+code+'\n})();return JSON.stringify({layout:out,source:[...used.source],inspection:[...used.inspection]});})()';
+  const merge=`if(returned!==undefined&&returned!==out){
+    if(!returned||typeof returned!=='object'||Array.isArray(returned))throw Error('A returned layout must be a record of layout fields');
+    for(const [k,v] of Object.entries(returned)){
+      if(!['unitScale','parts','groups','landmarks','dimensions','checks','tracks','drives','instruments','stages','steps','period','playback','finishes','palette','motionSolved'].includes(k))
+        throw Error('Unknown returned layout field '+k);
+      if(k==='checks'&&Array.isArray(v)&&out.checks.length){
+        for(const c of v)if(!out.checks.some(original=>JSON.stringify(original)===JSON.stringify(c)))out.checks.push(c);
+        continue;
+      }
+      if(['parts','groups','landmarks','dimensions'].includes(k)&&Object.keys(out[k]||{}).length){
+        if(!Object.keys(v||{}).length)continue;
+        if(JSON.stringify(out[k])!==JSON.stringify(v))throw Error('The returned '+k+' conflicts with the registered '+k+'. Choose one specification.');
+      }
+      out[k]=v;
+    }
+  }`;
+  const src='(function(){"use strict";'+preamble+'\n'+api+'\nconst returned=(function(){\n'+code+'\n})();'+merge+'return JSON.stringify({layout:out,source:[...used.source],inspection:[...used.inspection]});})()';
   const evaluated=await evaluate(src,'layout.js'),layout=evaluated.layout;
+  for(const p of layout.parts)for(const k of ['motion','parent','instrument'])if(p[k]===null)delete p[k];
   if(!process.argv.includes('--inspect-draft'))inspectRest(layout,inputs.inspection);
   if(process.argv.includes('--capture-inputs')){
     const retained={unitScale:inputs.unitScale};

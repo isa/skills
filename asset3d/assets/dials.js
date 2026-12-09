@@ -1,5 +1,20 @@
 /* The dial texture and enlarged dial use the same markings and scale. */
 const AssemblyDial = (() => {
+  const inferred=new WeakMap();
+  function decimals(dial){
+    if(Number.isInteger(dial.decimals))return Math.max(0,Math.min(6,dial.decimals));
+    if(inferred.has(dial))return inferred.get(dial);
+    const values=[...new Set((dial.samples||[]).map(pair=>pair[1]).filter(Number.isFinite))];
+    let digits=1;
+    if(values.length<=32){
+      while(digits<6&&new Set(values.map(v=>v.toFixed(digits))).size!==values.length)digits++;
+    }else{
+      const span=Math.abs(dial.max-dial.min);
+      if(span>0)digits=Math.max(1,Math.min(6,Math.ceil(-Math.log10(span/100))));
+    }
+    inferred.set(dial,digits);return digits;
+  }
+  function formatReading(dial,value){return value.toFixed(decimals(dial));}
   function draw(canvas,dial,value=null,compact=false) {
     const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;
     ctx.clearRect(0,0,w,h);ctx.save();ctx.scale(w,h);
@@ -34,5 +49,5 @@ const AssemblyDial = (() => {
     const map=new A3D.CanvasTexture(canvas);map.colorSpace=A3D.SRGBColorSpace;
     return map;
   }
-  return {texture,draw};
+  return {texture,draw,decimals,formatReading};
 })();

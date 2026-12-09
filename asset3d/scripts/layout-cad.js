@@ -8,7 +8,7 @@ const add=(p,q)=>p.map((v,i)=>v+q[i]),sub=(p,q)=>p.map((v,i)=>v-q[i]),scale=(p,s
 function landmark(id,p){
   if(arguments.length===1){if(!Object.prototype.hasOwnProperty.call(L,id))throw Error('Unknown landmark '+id);return L[id];}
   if(!Array.isArray(p)||p.length!==3||p.some(v=>!Number.isFinite(v)))throw Error('Invalid landmark '+id);
-  if(/^[A-Za-z_$][\w$]*$/.test(id)&&!(id in globalThis))globalThis[id]=p;
+  if(/^[A-Za-z_$][\w$]*$/.test(id)&&(!(id in globalThis)||(Object.hasOwn(L,id)&&globalThis[id]===L[id])))globalThis[id]=p;
   return L[id]=p;
 }
 function dim(id,n){if(!Number.isFinite(n))throw Error('Invalid dimension '+id);return D[id]=n;}
@@ -75,4 +75,25 @@ function solve1D(fn,lo,hi,tolerance=1e-9){
     if((c<0)===(a<0)){lo=mid;a=c;}else hi=mid;
   }
   return (lo+hi)/2;
+}
+
+function applyLayout(change){
+  // A declarative correction uses the same physical part and group identities as the drawing.
+  for(const [id,values] of Object.entries(change.parts||{})){
+    const part=out.parts.find(p=>p.id===id);
+    if(!part)throw Error('Unknown part in layout update: '+id);
+    for(const [key,value] of Object.entries(values)){
+      if(!['at','parent','motion','form','why','name','explode','shell','instrument'].includes(key))
+        throw Error('Unknown property in layout update: '+key);
+      if(value===null)delete part[key];else part[key]=value;
+    }
+  }
+  for(const [id,position] of Object.entries(change.landmarks||{}))landmark(id,position);
+  for(const [id,instructions] of Object.entries(change.groups||{})){
+    const group=out.groups.find(g=>g.id===id);
+    if(!group||typeof instructions!=='string')throw Error('Provide source-linked instructions for the registered group '+id);
+    group.instructions=instructions;
+  }
+  for(const key of ['tracks','drives','instruments','checks','stages','steps','period','playback','finishes','palette'])
+    if(Object.hasOwn(change,key))out[key]=change[key];
 }

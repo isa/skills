@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 ID = re.compile(r"[a-z][a-z0-9-]{0,48}$")
-GEOMETRY = {"seat", "clearance", "span", "distance"}
+GEOMETRY = {"seat", "clearance", "span", "distance", "section-span"}
 BEHAVIOR = {"turns", "reading", "relation", "excursion", "excursion-ratio"}
 VIEWS = {"assembled", "reverse", "end", "phase-a", "phase-b", "section", "exploded"}
 
@@ -108,12 +108,18 @@ def validate_plan(plan, sources, playback=None):
         require(numbers(r,2) and r[0]<=r[1], "Choose finite ordered bounds for "+t["id"])
         if "phases" in t:
             require(numbers(t["phases"]) and 0<len(t["phases"])<=193 and all(0<=p<=1 for p in t["phases"]), "Set valid sample phases")
+        if kind=="section-span":
+            require(all(numbers(t.get(k),3) for k in ("at","normal","direction")) and type(t.get("radius")) in (int,float) and 0<t["radius"]<=24,
+                    "A local section needs a part-local station, normal, transverse direction and positive search radius")
+            a,b=t["normal"],t["direction"]
+            require(math.hypot(*a)>0 and math.hypot(*b)>0 and abs(sum(x*y for x,y in zip(a,b)))/(math.hypot(*a)*math.hypot(*b))<.02,
+                    "The measured span direction should lie in the section plane")
         if kind=="seat":
             require(numbers(t.get("at"),3), "A seat needs a surface point local to part A")
         if kind in {"span","turns"}:require(t.get("axis") in ("x","y","z"), "Set the top-level axis of "+t["id"]+" to x, y or z")
         if kind=="relation":
             require(t.get("op") in ("ratio","product","difference") and t.get("a")!=t.get("b"), "Use two distinct signals in a supported relation")
-        for field in (["a","b"] if kind in {"seat","clearance","distance","relation","excursion-ratio"} else ["a"] if kind in {"span","reading","excursion"} else []):
+        for field in (["a","b"] if kind in {"seat","clearance","distance","relation","excursion-ratio"} else ["a"] if kind in {"span","reading","excursion","section-span"} else []):
             require(isinstance(t.get(field),dict), "Missing selector "+field+" for "+t["id"])
         kinds.add(kind)
     require(kinds & GEOMETRY and kinds & BEHAVIOR, "Anchor the plan with both a physical geometry measurement and a measured operating response")

@@ -10,7 +10,7 @@ module.exports=async function evaluate(program,filename){
     const res=ctx.evalCode(program,filename);
     if(res.error){
       const e=ctx.dump(res.error);res.error.dispose();
-      const stack=String(e.stack||''),marker='\n(function(){\n',start=program.indexOf(marker);
+      const stack=String(e.stack||''),marker=program.includes('\nconst returned=(function(){\n')?'\nconst returned=(function(){\n':'\n(function(){\n',start=program.indexOf(marker);
       const sourceLines=program.split('\n');
       const first=start<0?Infinity:program.slice(0,start+marker.length).split('\n').length;
       let detail='';

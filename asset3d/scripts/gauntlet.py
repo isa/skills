@@ -27,11 +27,18 @@ def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()).hexdigest()
 
 
-def compact_meshes(value):
+def compact_meshes(value, summarize_samples=False):
     """Retain every piece and transform without sending triangulation tables to a text model."""
-    if isinstance(value,list):return [compact_meshes(v) for v in value]
+    if isinstance(value,list):return [compact_meshes(v,summarize_samples) for v in value]
     if not isinstance(value,dict):return value
-    result={k:compact_meshes(v) for k,v in value.items() if k not in ("vertices","faces","construction")}
+    result={}
+    for key,data in value.items():
+        if key in ("vertices","faces","construction"):continue
+        if summarize_samples and key in ("frames","points","path","samples") and isinstance(data,list) and len(data)>12 and all(isinstance(row,list) for row in data):
+            result[key+"Evidence"]={"count":len(data),"examples":[data[round(i*(len(data)-1)/4)] for i in range(5)],
+                                    "min":[min(column) for column in zip(*data)],"max":[max(column) for column in zip(*data)]}
+        else:
+            result[key]=compact_meshes(data,summarize_samples)
     if value.get("shape")=="mesh" and value.get("vertices"):
         xyz=list(zip(*value["vertices"]))
         result["meshEvidence"]={"vertices":len(value["vertices"]),"triangles":len(value["faces"]),
@@ -188,7 +195,7 @@ def review(scene, author, runtime, design, apply_edits, verify, physical_review=
     scene=deepcopy(scene)
     previous=scene.pop('inspectionReview',None)
     rules=hashlib.sha256(runtime.encode())
-    for filename in ('gauntlet.py','inspection.py','measure.cjs','mesh-distance.cjs','mesh-islands.cjs','review-views.mjs','visual_prompt.txt'):
+    for filename in ('gauntlet.py','inspection.py','measure.cjs','mesh-distance.cjs','mesh-islands.cjs','section-span.cjs','review-views.mjs','visual_prompt.txt'):
         rules.update((SCRIPTS/filename).read_bytes())
     plan=scene['inspection']
     validate_plan(plan,scene['sources'],scene.get('playback','loop'))
@@ -201,6 +208,7 @@ def review(scene, author, runtime, design, apply_edits, verify, physical_review=
         write_json(file,scene)
         repeated=witness in seen
         seen.add(witness)
+        correction_images=[]
         with file_lock(folder/'review.lock'):
             measures=measure(file)
             write_json(folder/'measurements.json',measures)
@@ -221,6 +229,12 @@ def review(scene, author, runtime, design, apply_edits, verify, physical_review=
                     scene['inspectionReview']=verdict
                     return scene
                 failures=[r for r in verdict['observations'] if r['result']=='revise']
+            if failures and scene.get('authorship',{}).get('mode')=='model-programs':
+                try:
+                    _,photos=visuals(author,folder,file,runtime)
+                    correction_images=[*photos[:3],*figures]
+                except ValueError as capture_error:
+                    failures.append({'renderEvidence':str(capture_error)})
         findings=json.dumps(failures,ensure_ascii=False)
         print('Review requires revision. '+findings[:800]+'  '+str(folder),file=sys.stderr)
         if attempt==4 or (escalated and repeated):
@@ -228,7 +242,7 @@ def review(scene, author, runtime, design, apply_edits, verify, physical_review=
         if scene.get('authorship',{}).get('mode')=='model-programs':
             if repeated:raise ValueError('The selected author reproduced the same failing geometry. '+str(folder))
             import author_geometry
-            scene=author_geometry.repair(author,scene,failures,verify)
+            scene=author_geometry.repair(author,scene,failures,verify,correction_images)
             if physical_review:physical_review(scene)
             previous=None
             continue

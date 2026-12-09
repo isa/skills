@@ -68,8 +68,8 @@ async function mountAssemblyViewer(){
   view.on('phasechange',({index,label})=>{
     $('phase').textContent=label;[...$('phases').children].forEach((node,i)=>node.classList.toggle('on',index===i));
   });
-  view.on('readingchange',({value,unit,instrument})=>{
-    $('instrument-value').textContent=value.toFixed(1)+' '+unit;
+  view.on('readingchange',({value,formatted,unit,instrument})=>{
+    $('instrument-value').textContent=formatted+' '+unit;
     Asset3D.drawDial($('detail-face'),instrument,value,true);
   });
   Asset3D.attachMarker(view,{canvas:$('view'),svg:$('leader'),avoid:document.querySelector('.playbar')});

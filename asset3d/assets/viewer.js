@@ -521,8 +521,10 @@ const Asset3D = (() => {
         const center=focusBounds().getCenter(new T.Vector3());tmp.copy(center).sub(focusCenter);camera.position.add(tmp);controls.target.add(tmp);focusCenter.copy(center);
       }
       if(selectedInstrument){
-        const value=AssemblyMotion.reading(selectedInstrument,AssemblyMotion.sceneTime(s,time)),mark=value.toFixed(2);
-        if(mark!==lastReading){emit('readingchange',{value,unit:selectedInstrument.unit,instrument:selectedInstrument});lastReading=mark;}
+        const value=AssemblyMotion.reading(selectedInstrument,AssemblyMotion.sceneTime(s,time));
+        const formatted=AssemblyDial.formatReading(selectedInstrument,value);
+        const mark=value.toFixed(Math.max(2,AssemblyDial.decimals(selectedInstrument)));
+        if(mark!==lastReading){emit('readingchange',{value,formatted,unit:selectedInstrument.unit,instrument:selectedInstrument});lastReading=mark;}
       }
       const i=Math.min(s.stages.length-1,Math.floor((AssemblyMotion.sceneTime(s,time)%1)*s.stages.length));
       if(i!==phaseIndex){phaseIndex=i;emit('phasechange',{index:i,label:s.stages[i]});}
@@ -540,8 +542,10 @@ const Asset3D = (() => {
       contacts.dispose();key.shadow.dispose();environment.dispose();renderer.dispose();emit('destroy',null);
     }
     function getReadings(){
-      return Object.fromEntries(Object.entries(s.instruments||{}).map(([id,dial])=>
-        [id,{value:AssemblyMotion.reading(dial,AssemblyMotion.sceneTime(s,time)),unit:dial.unit}]));
+      return Object.fromEntries(Object.entries(s.instruments||{}).map(([id,dial])=>{
+        const value=AssemblyMotion.reading(dial,AssemblyMotion.sceneTime(s,time));
+        return [id,{value,formatted:AssemblyDial.formatReading(dial,value),unit:dial.unit}];
+      }));
     }
     const controller={getState,getReadings,setState,frameRegion,setTheme,setLighting,getStyle:toon.get,setStyle(preset){toon.set(preset);emit('stylechange',toon.get());},reset,destroy,selectPart:id=>choose(id),
       focusPart(id){if(id && id!==selection?.item.spec.id)choose(id);if(!selection)return;if(!labelsEnabled)setState({labels:true});enterFocus();},
