@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 ID = re.compile(r"[a-z][a-z0-9-]{0,48}$")
 GEOMETRY = {"seat", "clearance", "span", "distance", "section-span", "side-of-plane"}
 BEHAVIOR = {"turns", "reading", "relation", "excursion", "excursion-ratio"}
-VIEWS = {"assembled", "reverse", "end", "phase-a", "phase-b", "section", "exploded-mid", "exploded"}
+VIEWS = {"assembled", "reverse", "end", "phase-a", "phase-b", "section", "exploded-14","exploded-25","exploded-mid","exploded-69", "exploded"}
 
 
 def require(condition, reason):
