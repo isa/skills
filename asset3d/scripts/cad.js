@@ -141,7 +141,9 @@ function rollerCircuit(id,key,pulleys,pitch,width,height,advance,options={}){
   // Parallel sprockets in travel order. A positive winding is clockwise.
   const xy=pulleys.map(p=>p.at), w=pulleys.map(p=>p.winding);
   const r=pulleys.map(p=>constructionVersion===1?p.teeth*pitch/TAU:pitch/(2*Math.sin(Math.PI/p.teeth)));
-  const maxSkew=options.maxLateralAngle;
+  const maxSkew=options.maxLateralAngle,pinSpan=options.pinSpan;
+  if(pinSpan!==undefined&&(!Number.isFinite(pinSpan)||pinSpan<width))
+    throw Error('The pin span is the full width over the pin ends and must reach both outside plates');
   if(maxSkew!==undefined&&(!Number.isFinite(maxSkew)||maxSkew<=0||maxSkew>=90))
     throw Error('Give the supported lateral chain angle in degrees between 0 and 90');
   if(maxSkew===undefined&&new Set(xy.map(p=>p[2].toFixed(6))).size!==1)
@@ -186,7 +188,7 @@ function rollerCircuit(id,key,pulleys,pitch,width,height,advance,options={}){
     throw Error('Adjust the tensioner to fit an even number of chain pitches. Path '+distance+' with pitch '+pitch);
   result.tracks[key]={points:pts.map(p=>local(id,p)),normal:[0,0,1],segments:count,advance};
   if(maxSkew!==undefined)result.tracks[key].maxLateralAngle=maxSkew;
-  for(let i=0;i<count;i++)put(id,{shape:'chainLink',mat:'steel',size:[pitch,height,width],outer:i%2===0,motion:{kind:'track',track:key,index:i}});
+  for(let i=0;i<count;i++)put(id,{shape:'chainLink',mat:'steel',size:[pitch,height,width],outer:i%2===0,...(pinSpan===undefined?{}:{pinSpan}),motion:{kind:'track',track:key,index:i}});
   return {count,effectivePitch:distance/count,toothPhaseDegrees:entry.map((a,i)=>degrees(a-w[i]*(.5*pitch-lengths[i]%pitch)/r[i]))};
 }
 

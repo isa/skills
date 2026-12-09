@@ -9,7 +9,7 @@ const triangleIslands = require('./mesh-islands.cjs');
 const sectionSpan = require('./section-span.cjs');
 const explosionInspection = require('./explosion-inspection.cjs');
 
-function measure(scene, plan, {kinematicsOnly=false,partial=false,component=false,inventoryBounds=false,explosionOnly=false,fitExplosion=false}={}) {
+function measure(scene, plan, {kinematicsOnly=false,partial=false,component=false,inventoryBounds=false,explosionOnly=false,fitExplosion=false,withdrawalProbe=false}={}) {
   const rig = M.rig(scene), parts = new Map(scene.parts.map(p => [p.id, p]));
   const pieces = new Map(), updates = [];
   function part(id) {
@@ -232,11 +232,26 @@ function measure(scene, plan, {kinematicsOnly=false,partial=false,component=fals
   function run(c){
     const phases=c.phases||[0,.125,.25,.375,.5,.625,.75,.875,1];
     const samples=[];
-    const a=['seat','clearance','section-span'].includes(c.kind)?selected(c.a):null;
+    const a=['seat','clearance','section-span','side-of-plane'].includes(c.kind)?selected(c.a):null;
     const b=['seat','clearance'].includes(c.kind)?selected(c.b):null;
     const spans=c.kind==='span'?[dimension({...c.a,axis:c.axis}),c.b?dimension({...c.b,axis:c.relativeAxis||c.axis}):()=>1]:null;
     if(a&&b&&a.some(mesh=>b.includes(mesh)))throw Error('The two mesh selections overlap');
-    if(['excursion','excursion-ratio'].includes(c.kind)){
+    if(c.kind==='side-of-plane'){
+      const normal=new T.Vector3(...c.plane.normal).normalize(),base=new T.Vector3(...(c.plane.at||[0,0,0]));
+      const datum=part(c.plane.part),v=new T.Vector3();
+      if(!normal.lengthSq())throw Error('Use a nonzero datum normal');
+      for(const t of phases){
+        tick(t);let low=Infinity,high=-Infinity;const inverse=datum.matrixWorld.clone().invert();
+        for(const mesh of a){
+          const local=inverse.clone().multiply(mesh.node.matrixWorld),vertices=mesh.geometry.attributes.position;
+          for(let i=0;i<vertices.count;i++){
+            const signed=v.fromBufferAttribute(vertices,i).applyMatrix4(local).sub(base).dot(normal);
+            low=Math.min(low,signed);high=Math.max(high,signed);
+          }
+        }
+        samples.push({phase:t,value:low},{phase:t,value:high});
+      }
+    }else if(['excursion','excursion-ratio'].includes(c.kind)){
       const times=c.phases||Array.from({length:193},(_,i)=>i/192);
       if(times.length<2)throw Error('A travel measurement needs at least two poses');
       const ranges=[c.a,...(c.kind==='excursion-ratio'?[c.b]:[])].map(ref=>{
@@ -293,14 +308,41 @@ function measure(scene, plan, {kinematicsOnly=false,partial=false,component=fals
   function checked(id,kind,fn){try{return fn();}catch(e){return {id,kind,pass:false,error:e.message};}}
   function explosionEvidence(fit=false){
     const groups=Array.from(parts.keys(),id=>[id,selected({part:id})]);
-    tick(0);
+    tick(withdrawalProbe?(plan.phase??0):0);
     const data=explosionInspection.measureParts(scene,groups);
+    if(withdrawalProbe)return require('./withdrawal.cjs').probe(data,plan);
     if(fit)return explosionInspection.fit(data);
     const original={version:1,clearance:data.diagonal*.015,parts:Object.fromEntries(
       scene.parts.map(p=>[p.id,{offset:p.explode,mode:'slide',start:0,end:1}]))};
-    return explosionInspection.inspect(data,scene.view?.explosion||original);
+    const layout=scene.view?.explosion||original;
+    if(layout.version!==2)return explosionInspection.inspect(data,layout);
+    // A live inspection starts wherever the user stopped the operation. Include source
+    // extrema and event phases as well as the regular operating-cycle sweep.
+    const phases=[...new Set([0,.125,.25,.375,.5,.625,.75,.875,1,...(scene.inspection?.phases||[]),...(scene.inspection?.explosionPhases||[])])].sort((a,b)=>a-b);
+    if(phases.some(t=>!Number.isFinite(t)||t<0||t>1))throw Error('Withdrawal operating phases must lie between zero and one');
+    function verifyPose(state){
+      try{return explosionInspection.inspect(state,layout);}
+      catch(error){
+        return ['exploded-positions','exploded-travel'].map(id=>({id,kind:'withdrawal-contract',pass:false,failureCount:1,failures:[{reason:error.message}]}));
+      }
+    }
+    const aggregate=verifyPose(data);
+    if(aggregate[0].kind==='withdrawal-contract')return aggregate;
+    for(const row of aggregate)row.failures=row.failures.map(f=>({...f,phase:0}));
+    for(const phase of phases.slice(1)){
+      tick(phase);
+      const evidence=verifyPose(explosionInspection.measureParts(scene,groups));
+      for(let i=0;i<aggregate.length;i++){
+        const row=aggregate[i],other=evidence[i];
+        row.pass&&=other.pass;row.failureCount+=other.failureCount;
+        row.failures.push(...other.failures.slice(0,24-row.failures.length).map(f=>({...f,phase})));
+        if(i===0){row.minimumGap=Math.min(row.minimumGap,other.minimumGap);row.minimumPixels=Math.min(row.minimumPixels,other.minimumPixels);}
+      }
+    }
+    for(const row of aggregate)row.operatingPhases=phases;
+    return aggregate;
   }
-  if(fitExplosion || explosionOnly)return explosionEvidence(fitExplosion);
+  if(fitExplosion || explosionOnly || withdrawalProbe)return explosionEvidence(fitExplosion);
   if(inventoryBounds){
     const groups=Array.from(parts.keys(),id=>[id,selected({part:id})]);
     tick(0);
@@ -336,7 +378,7 @@ if(require.main===module){
   const args=process.argv.slice(2).filter(a=>!flags.has(a));
   const scene=read(args[0]||0),plan=args[1]?read(args[1]):scene.inspection;
   const report=measure(scene,plan,{component:flags.has('--component'),inventoryBounds:flags.has('--world-bounds'),
-    explosionOnly:flags.has('--check-explosion'),fitExplosion:flags.has('--fit-explosion')});
+    explosionOnly:flags.has('--check-explosion'),fitExplosion:flags.has('--fit-explosion'),withdrawalProbe:flags.has('--probe-withdrawal')});
   process.stdout.write(JSON.stringify(report,null,2)+'\n');
   if(Array.isArray(report)&&report.some(r=>!r.pass))process.exitCode=1;
 }

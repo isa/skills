@@ -7,3 +7,5 @@ For an experiment, establish two distinguishable states of the same observable r
 When a member, cavity, band or layer defines the appearance, calibrate its local thickness from a cross-section or a source image at a known scale. Use section-span on actual triangles at that particular station, or measure a dedicated mesh extent. A correct outer length alone cannot establish thickness.
 
 If the observable change is small at the scale of the entire apparatus, include two close-ups of the same physical region from the same camera at the two diagnostic phases. For a meter, frame the pointer, pivot and calibrated marks together. Match the displayed precision to the source and to the two readings being distinguished.
+
+For a layered assembly, route or boundary, freeze which side of a named physical datum each important surface occupies. Use side-of-plane with a mesh selector a, a plane {part,at,normal}, signed range in scene units, and phases. Include clearances to neighboring layers at motion extremes and a close-up looking across the layers.

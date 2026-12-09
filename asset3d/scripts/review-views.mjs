@@ -15,7 +15,8 @@ const angle=Math.atan2(heading[0],heading[2]), side=(a,y)=>[Math.sin(angle+a),y,
 const built=[
   ['assembled',heading,0,0,0],['reverse',side(Math.PI+.25,.23),0,0,0],['end',side(Math.PI/2,.16),0,0,0],
   ['phase-a',heading,plan.phases[0],0,0],['phase-b',heading,plan.phases[1],0,0],
-  ['section',heading,plan.phases[1],.72,0],['exploded-mid',heading,0,0,.5],['exploded',heading,0,0,1],
+  ['section',heading,plan.phases[1],.72,0],['exploded-14',heading,plan.phases[1],0,.14],['exploded-25',heading,plan.phases[1],0,.25],
+  ['exploded-mid',heading,plan.phases[1],0,.5],['exploded-69',heading,plan.phases[1],0,.69],['exploded',heading,plan.phases[1],0,1],
 ];
 const shots=built.map(([id,direction,cycle,cutThrough,explode])=>({id,direction,cycle,cutThrough,explode}));
 for(const d of plan.details||[])shots.push({...d,direction:d.direction||heading,cycle:d.phase||0,cutThrough:d.cut||0,explode:0});
@@ -28,7 +29,7 @@ await withBrowser(async({send,evaluate,errors,requests})=>{
   const thumbs=[];
   for(const shot of shots){
     await evaluate(`(async()=>{const s=${JSON.stringify(shot)};view.setState({playing:false,cycle:s.cycle,cutThrough:s.cutThrough,explode:s.explode});view.frameRegion(s);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));})()`);
-    const readings=await evaluate(`(()=>{const st=view.getState();const stage=model.stages[st.phase]||'';const readings=view.getReadings();const text=Object.entries(readings).map(([id,r])=>id+' '+r.formatted+' '+r.unit).join(' · ');document.getElementById('caption').innerText=stage+(text?'\\nViewer readout · '+text:'');return {stage,readings};})()`);
+    const readings=await evaluate(`(()=>{const st=view.getState();const stage=st.inspectionHeld?'Exploded view · '+Math.round(st.explode*100)+'%':model.stages[st.phase]||'';const readings=view.getReadings();const text=Object.entries(readings).map(([id,r])=>id+' '+r.formatted+' '+r.unit).join(' · ');document.getElementById('caption').innerText=stage+(text?'\\nViewer readout · '+text:'');return {stage,readings};})()`);
     Object.assign(shot,readings);
     const {data:encoded}=await send('Page.captureScreenshot',{format:'jpeg',quality:88,fromSurface:true});
     await writeFile(path.join(destination,shot.id+'.jpg'),Buffer.from(encoded,'base64'));

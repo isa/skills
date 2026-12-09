@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 ID = re.compile(r"[a-z][a-z0-9-]{0,48}$")
-GEOMETRY = {"seat", "clearance", "span", "distance", "section-span"}
+GEOMETRY = {"seat", "clearance", "span", "distance", "section-span", "side-of-plane"}
 BEHAVIOR = {"turns", "reading", "relation", "excursion", "excursion-ratio"}
 VIEWS = {"assembled", "reverse", "end", "phase-a", "phase-b", "section", "exploded-mid", "exploded"}
 
@@ -116,10 +116,15 @@ def validate_plan(plan, sources, playback=None):
                     "The measured span direction should lie in the section plane")
         if kind=="seat":
             require(numbers(t.get("at"),3), "A seat needs a surface point local to part A")
+        if kind=="side-of-plane":
+            p=t.get("plane",{})
+            require(isinstance(p,dict) and isinstance(p.get("part"),str) and numbers(p.get("at",[0,0,0]),3)
+                    and numbers(p.get("normal"),3) and math.hypot(*p["normal"])>0,
+                    "Name the datum part, local origin and signed plane normal")
         if kind in {"span","turns"}:require(t.get("axis") in ("x","y","z"), "Set the top-level axis of "+t["id"]+" to x, y or z")
         if kind=="relation":
             require(t.get("op") in ("ratio","product","difference") and t.get("a")!=t.get("b"), "Use two distinct signals in a supported relation")
-        for field in (["a","b"] if kind in {"seat","clearance","distance","relation","excursion-ratio"} else ["a"] if kind in {"span","reading","excursion","section-span"} else []):
+        for field in (["a","b"] if kind in {"seat","clearance","distance","relation","excursion-ratio"} else ["a"] if kind in {"span","reading","excursion","section-span","side-of-plane"} else []):
             require(isinstance(t.get(field),dict), "Missing selector "+field+" for "+t["id"])
         kinds.add(kind)
     require(kinds & GEOMETRY and kinds & BEHAVIOR, "Anchor the plan with both a physical geometry measurement and a measured operating response")
@@ -132,6 +137,9 @@ def validate_plan(plan, sources, playback=None):
                             (t["range"][0]>0 or t["range"][1]<0) for t in plan["tests"])
         require(changing_states or measured_travel,
                 "Test two physically distinct states of the same experimental response with disjoint expected ranges, or measure its nonzero travel")
+    if "explosionPhases" in plan:
+        extra=plan["explosionPhases"]
+        require(numbers(extra) and 0<len(extra)<=193 and all(0<=p<=1 for p in extra),"Choose specific operating phases for withdrawal verification")
     phases=plan.get("phases")
     require(numbers(phases,2) and all(0<=p<=1 for p in phases) and phases[0]!=phases[1],"Choose two distinct visible phases")
     if playback is not None and playback != "once":

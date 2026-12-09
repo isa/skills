@@ -3,3 +3,5 @@ Independently audit this proposed plan BEFORE any geometry exists. Work from the
 A hub offset is a separation from a chassis datum, distinct from the width of the hub mesh. A spring wire diameter means the wire cross-section, distinct from the overall coil diameter or length. Use excursion-ratio for stroke ratios, applying peak-to-peak changes to physically anchored quantities.
 
 Center-to-center separation is measured with distance between actual physical part frames. The span of the union of two objects includes both outer radii. An immersed length is the distance between a liquid surface and the object end, not the entire object length. A signal subtracted from itself at a single phase cannot measure a change.
+
+For layered or handed interfaces require a signed mesh band, real axial order and swept clearance to neighboring layers. Identify supported withdrawals or captive service units and phases that can change release clearance.

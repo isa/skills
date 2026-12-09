@@ -1,12 +1,20 @@
-/* Physical frames stay at operating phase zero while the inspection drawing opens. */
+/* World translations for a reversible exploded drawing. */
 const AssemblyExplosion = (() => {
   const clamp=value=>Math.max(0,Math.min(1,value));
   function entry(scene,part){
     const layout=scene.view?.explosion;
+    if(layout?.version===2)return {...layout.parts[part.id],mode:'path',stops:layout.stops};
     return layout?.version===1?layout.parts[part.id]:{offset:part.explode,mode:'slide',start:0,end:1};
+  }
+  function ease(t){return t*t*t*(10+t*(-15+6*t));}
+  function interval(stops,amount){
+    let hi=1;
+    while(hi<stops.length-1 && amount>stops[hi])hi++;
+    return [hi-1,hi,ease(clamp((amount-stops[hi-1])/(stops[hi]-stops[hi-1])))];
   }
   function progress(step,amount){return clamp((amount-step.start)/(step.end-step.start));}
   function travel(step,amount){
+    if(step.mode==='path')return clamp(amount);
     if(step.mode!=='reveal')return progress(step,amount);
     const [a,b]=invisibleWindow(step);
     if(amount<=a)return 0;
@@ -14,6 +22,10 @@ const AssemblyExplosion = (() => {
     return (amount-a)/(b-a);
   }
   function displacement(step,amount){
+    if(step.mode==='path'){
+      const [lo,hi,u]=interval(step.stops,amount);
+      return step.path[lo].map((n,i)=>n+(step.path[hi][i]-n)*u);
+    }
     const u=travel(step,amount);
     if(step.mode==='slide'&&step.via){
       if(u<=.5)return step.via.map(n=>n*(2*u));
@@ -33,6 +45,7 @@ const AssemblyExplosion = (() => {
     return [step.start+.4*width,step.start+.6*width];
   }
   function keys(step){
+    if(step.mode==='path')return step.stops;
     if(step.mode==='reveal')return [step.start,...invisibleWindow(step),step.end];
     if(step.via)return [step.start,step.start+(step.end-step.start)/2,step.end];
     return [step.start,step.end];
@@ -41,6 +54,11 @@ const AssemblyExplosion = (() => {
   // reveal entirely hidden, including staged windows shorter than one nominal frame.
   function exchangeTimeline(steps){
     const stops=[...new Set([0,1,...steps.flatMap(keys)])].sort((a,b)=>a-b);
+    if(steps.some(s=>s.mode==='path')){
+      const frames=[0];
+      for(let i=1;i<stops.length;i++)frames.push(frames[i-1]+Math.max(24,Math.round((stops[i]-stops[i-1])*120)));
+      return {stops,frames,frameCount:frames.at(-1)};
+    }
     const matches=n=>stops.every(u=>Math.abs(u*n-Math.round(u*n))<1e-7);
     let ticks=60;
     while(ticks<=600&&!matches(ticks))ticks++;
@@ -61,6 +79,6 @@ const AssemblyExplosion = (() => {
     let i=1;while(i<frames.length-1&&frame>frames[i])i++;
     return stops[i-1]+clamp((frame-frames[i-1])/(frames[i]-frames[i-1]))*(stops[i]-stops[i-1]);
   }
-  return {entry,travel,displacement,visibility,keys,invisibleWindow,exchangeTimeline,frameAt,amountAt};
+  return {entry,interval,travel,displacement,visibility,keys,invisibleWindow,exchangeTimeline,frameAt,amountAt};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=AssemblyExplosion;

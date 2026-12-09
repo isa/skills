@@ -234,6 +234,9 @@ def validate(scene):
         for j, item in enumerate(group):
             validate_piece(item, f"{key} piece {j+1}")
             require("finish" not in item or item["finish"] in finishes,key+" references an unknown surface finish")
+            if item["shape"]=="chainLink" and "pinSpan" in item:
+                pin=item["pinSpan"]
+                require(type(pin) in (int,float) and math.isfinite(pin) and pin>=item["size"][2], "Chain pin span must reach both outside plates")
             if item["shape"]=="chainLink" and item.get("motion",{}).get("kind")=="track":
                 pitched_links += 1
         moving += int("motion" in part or any("motion" in p for p in group))

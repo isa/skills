@@ -40,7 +40,7 @@ async function mountAssemblyViewer(){
   const value=(id,n)=>{const v=Math.round(n*100),input=$(id);input.value=v;input.style.setProperty('--progress',v+'%');$(id+'-value').textContent=v+'%';};
   function sync(st){
     const p=parts.get(st.selected),sel=st.labels?p:null;
-    value('explode',st.explode);value('cut',st.cutThrough);
+    value('explode',st.explodeTarget);value('cut',st.cutThrough);
     $('explode').disabled=$('cut').disabled=st.focused;$('labels').checked=st.labels;
     $('parts').disabled=!st.labels;$('parts').value=st.selected||'';
     $('idle').hidden=Boolean(sel);$('annotation').hidden=!sel;$('clear-part').hidden=!sel;
@@ -55,7 +55,8 @@ async function mountAssemblyViewer(){
     for(const mode of ['orbit','pan'])$(mode).setAttribute('aria-pressed',String(st.navigation===mode));
     $('play-icon').setAttribute('d',st.playing?'M4 3h3v12H4zM11 3h3v12h-3z':'M4 2l11 7-11 7z');
   }
-  for(const [id,key] of [['explode','explode'],['cut','cutThrough']])$(id).addEventListener('input',e=>view.setState({[key]:Number(e.target.value)/100}));
+  $('explode').addEventListener('input',e=>view.setExplosionTarget(Number(e.target.value)/100));
+  $('cut').addEventListener('input',e=>view.setState({cutThrough:Number(e.target.value)/100}));
   $('labels').addEventListener('change',e=>view.setState({labels:e.target.checked}));
   $('clear-part').onclick=()=>view.selectPart(null);
   $('parts').addEventListener('change',e=>view.selectPart(e.target.value||null));

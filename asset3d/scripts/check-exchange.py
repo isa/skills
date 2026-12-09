@@ -36,9 +36,13 @@ def inspect(ext):
         if ob['asset3d_label']!=spec['name'] or ob['asset3d_why']!=spec['why'] or json.loads(ob['asset3d_explode'])!=spec['explode']:
             raise ValueError(ext+' lost inspection attributes for '+key)
         if ob.parent.get('asset3d_id')!=spec.get('parent'):raise ValueError(ext+' changed the parent of '+key)
-    plan=source.get('view',{}).get('explosion',{}).get('parts',{})
+    layout=source.get('view',{}).get('explosion',{})
+    plan=layout.get('parts',{})
+    smooth=layout.get('version')==2
+    if smooth and json.loads(roots[0].get('asset3d_explosion_plan','null'))!=layout:
+        raise ValueError(ext+' lost inspection paths or compound membership')
     gates={ob['asset3d_reveal']:ob for ob in scene.objects if 'asset3d_reveal' in ob}
-    if set(gates)!={pid for pid,step in plan.items() if step['mode']=='reveal'}:raise ValueError(ext+' lost inspection visibility gates')
+    if set(gates)!={pid for pid,step in plan.items() if step.get('mode')=='reveal'}:raise ValueError(ext+' changed inspection visibility gates')
     for pid,step in plan.items():
         if json.loads(parts[pid].get('asset3d_inspection','null'))!=step:raise ValueError(ext+' lost the inspection transition for '+pid)
     meshes={o['asset3d_part']+':'+str(o['asset3d_piece']):o for o in scene.objects if 'asset3d_piece' in o}
@@ -55,11 +59,15 @@ def inspect(ext):
     if ext=='blend' and json.loads(bpy.data.texts['model.scene'].as_string())!=source:raise ValueError('Missing editable scene source')
     ranges=None if ext=='glb' else json.loads(roots[0]['asset3d_frame_ranges'])
     clip=None
+    canonical_mesh_axes={}
     for pose in expected['poses']:
         if pose['clip']!=clip:
             clip=pose['clip']
             if ext=='glb':activate(clip)
-        scene.frame_set(pose['frame']+(ranges[clip][0] if ranges else 0))
+        frame=pose['frame']+(ranges[clip][0] if ranges else 0)
+        scene.frame_set(int(frame),subframe=frame-int(frame))
+        if smooth and clip=='Operating cycle' and pose['frame']==0:
+            canonical_mesh_axes={k:ob.matrix_world.to_3x3() for k,ob in meshes.items()}
         for pid,position in pose.get('origins',{}).items():
             if (parts[pid].matrix_world.translation-Vector(position)).length>.003+.0001*max(map(abs,position)):
                 raise ValueError(f'{ext} / {clip} / frame {pose["frame"]} / {pid}: physical origin moved')
@@ -73,6 +81,16 @@ def inspect(ext):
                 raise ValueError(f'{ext} / {clip} / frame {pose["frame"]} / {pid}: inspection visibility differs')
         for key,target in pose['bounds'].items():
             ob=meshes[key]
+            if smooth and clip=='Exploded view' and target is not None:
+                # Each visible physical mesh keeps exactly its orientation and full
+                # size from the canonical operating pose, even within a moving parent.
+                reference=canonical_mesh_axes[key]
+                current=ob.matrix_world.to_3x3()
+                error=max((current.col[i]-reference.col[i]).length for i in range(3))
+                original_volume=reference.determinant()
+                lost_volume=original_volume!=0 and current.determinant()*original_volume<=0
+                if ob.hide_render or ob.hide_viewport or lost_volume or error>.001:
+                    raise ValueError(f'{ext} / {clip} / frame {pose["frame"]} / {key}: mesh visibility or full-size basis changed')
             pts=[ob.matrix_world@Vector(pt) for pt in ob.bound_box]
             actual=[min(p[i] for p in pts) for i in range(3)]+[max(p[i] for p in pts) for i in range(3)]
             if target is None:

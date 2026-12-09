@@ -7,7 +7,7 @@ import {withBrowser} from './browser.mjs';
 const {positionals,values}=parseArgs({allowPositionals:true,options:{'explode-at':{type:'string'}}});
 const [file,destination]=positionals;
 if(positionals.length!==2){console.error('Usage: node check-view.mjs file.html scratch-capture-directory [--explode-at 30,40,42.5]');process.exit(2);}
-const percentages=new Set([25,75]);
+const percentages=new Set([14,25,69,75]);
 if(values['explode-at']!==undefined){
   for(const token of values['explode-at'].split(',')){
     const percent=Number(token);
@@ -50,19 +50,20 @@ await withBrowser(async({send,evaluate,errors,requests})=>{
   await act('cut','85','input');assert(!assembled.equals(await capture('section')),'Section did not change output');
   assert(rest!==await modelPixels(),'Section did not expose different model pixels');
   await act('cut','0','input');
-  const planned=await evaluate("JSON.parse(document.getElementById('scene-data').textContent).view.explosion?.version===1");
+  const planned=await evaluate("JSON.parse(document.getElementById('scene-data').textContent).view.explosion?.version||0");
   if(planned){
     await evaluate("__reviewViewer.setState({playing:false,cycle:.31})");
     await act('explode','50','input');
-    assert(await evaluate("__reviewViewer.getState().inspectionHeld && __reviewViewer.getState().cycle===0"),'Exploded travel left its verified assembly pose');
+    await until("Math.abs(__reviewViewer.getState().explode-.5)<1e-6");
+    assert(await evaluate(`__reviewViewer.getState().inspectionHeld && Math.abs(__reviewViewer.getState().cycle-${planned===2?.31:0})<1e-6`),'Opening changed the operating pose');
     await capture('exploded-mid');
   }
   for(const percent of [...percentages].sort((a,b)=>a-b)){
     await evaluate(`__reviewViewer.setState({playing:false,explode:${percent/100}})`);
     await capture('exploded-'+percent+'pct');
   }
-  await act('explode','100','input');await capture('exploded');
-  await act('explode','0','input');
+  await act('explode','100','input');await until('__reviewViewer.getState().explode===1');await capture('exploded');
+  await act('explode','0','input');await until('__reviewViewer.getState().explode===0 && !__reviewViewer.getState().inspectionHeld');
   if(planned)assert(await evaluate("Math.abs(__reviewViewer.getState().cycle-.31)<.000001"),'Returning to the assembly changed its parked operating time');
   const phases=await evaluate("JSON.parse(document.getElementById('scene-data').textContent).inspection?.phases||[0,.33]");
   const seek=async t=>{

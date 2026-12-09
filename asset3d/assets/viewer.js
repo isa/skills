@@ -172,7 +172,8 @@ const Asset3D = (() => {
       const mat=new T.LineMaterial({color:0x55595b,linewidth:width,transparent:true,opacity,depthWrite:false});
       mat.resolution.copy(vp);mat.polygonOffset=true;mat.polygonOffsetFactor=-1;mat.polygonOffsetUnits=-1;return mat;
     }
-    const plannedExplosion=s.view.explosion?.version===1;
+    const continuousExplosion=s.view.explosion?.version===2;
+    const plannedExplosion=continuousExplosion||s.view.explosion?.version===1;
     const reveals=[];
     function revealShadow(){
       return new T.ShaderMaterial({side:T.DoubleSide,uniforms:{fadeAlpha:{value:1}},
@@ -250,12 +251,13 @@ const Asset3D = (() => {
     let focus=null,selectedInstrument=null,lastReading='';
     const initialDirection=new T.Vector3(),focusCenter=new T.Vector3();
     const tmp=new T.Vector3();
-    const inspectionHeld=()=>plannedExplosion&&explode>0;
-    const displayedTime=()=>inspectionHeld()?0:time;
+    let spreadTarget=null,spreadStamp=0;
+    const inspectionHeld=()=>plannedExplosion&&(explode>0||spreadTarget>0);
+    const displayedTime=()=>!continuousExplosion&&inspectionHeld()?0:time;
     const displayedPhase=()=>Math.min(s.stages.length-1,Math.floor((AssemblyMotion.sceneTime(s,displayedTime())%1)*s.stages.length));
     let lastAmount=-1;
     function pose(t,e) {
-      t=AssemblyMotion.sceneTime(s,plannedExplosion&&(e>0||inspectionHeld())?0:t);rig.tick(t);
+      t=AssemblyMotion.sceneTime(s,!continuousExplosion&&plannedExplosion&&(e>0||inspectionHeld())?0:t);rig.tick(t);
       let fadeChanged=false;
       for(const item of byId.values()){
         const {frame,group,offset,step}=item;
@@ -289,7 +291,7 @@ const Asset3D = (() => {
         const item=body.userData.owner;
         if(!body.parent.visible||!item.group.visible)return;
         const box=body.geometry.boundingBox.clone().applyMatrix4(body.matrixWorld);
-        operating[k].union(box);if(i===0)restBoxes.get(item).union(box);
+        operating[k].union(box);if(continuousExplosion||i===0)restBoxes.get(item).union(box);
       });
     }
     for(const box of operating)includeBox(0,box);
@@ -303,6 +305,7 @@ const Asset3D = (() => {
     pose(time,0);
     const maxSize=Math.max(...bounds.map(b=>b.getSize(new T.Vector3()).length()));
     function framingInterval(){
+      if(continuousExplosion)return AssemblyExplosion.interval(stops,explode);
       let hi=1;while(hi<stops.length-1&&explode>stops[hi])hi++;
       return [hi-1,hi,(explode-stops[hi-1])/(stops[hi]-stops[hi-1])];
     }
@@ -314,18 +317,21 @@ const Asset3D = (() => {
     const centers=bounds.map(b=>b.getCenter(new T.Vector3())),sizes=bounds.map(b=>b.getSize(new T.Vector3()));
     const distances=stops.map(()=>1),lastFrameTarget=new T.Vector3();
     let lastFit=1,initialized=false;
-    const right=new T.Vector3().crossVectors(new T.Vector3(0,1,0),defaultDir).normalize();
-    const up=new T.Vector3().crossVectors(defaultDir,right).normalize();
-    function updateDistance() {
+    const fitDirection=defaultDir.clone();
+    function updateDistance(direction=fitDirection) {
+      fitDirection.copy(direction);
+      const right=new T.Vector3().crossVectors(new T.Vector3(0,1,0),direction).normalize();
+      const up=new T.Vector3().crossVectors(direction,right).normalize();
       const tan=Math.tan(T.MathUtils.degToRad(camera.fov*.5));
       for(let e=0;e<stops.length;e++){
         let best=0;for(const pt of samples[e]){
-          const d=tmp.copy(pt).sub(centers[e]),z=d.dot(defaultDir);
+          const d=tmp.copy(pt).sub(centers[e]),z=d.dot(direction);
           best=Math.max(best,z+Math.abs(d.dot(up))/(tan*.82),z+Math.abs(d.dot(right))/(tan*camera.aspect*.85));
         }distances[e]=best*1.025;
       }
     }
     function frame(reset=false) {
+      if(reset)updateDistance(defaultDir);
       const [lo,hi,f]=framingInterval(),d=T.MathUtils.lerp(distances[lo],distances[hi],f);
       const target=centers[lo].clone().lerp(centers[hi],f);
       const fitted=target.clone();
@@ -394,10 +400,34 @@ const Asset3D = (() => {
       cut=v;if(cut)clipping();appearance();
     }
     function setExplosion(value){
+      if(initialized&&!focus){
+        const direction=camera.position.clone().sub(controls.target).normalize();
+        if(direction.dot(fitDirection)<.99999){
+          const [lo,hi,u]=framingInterval();
+          updateDistance(direction);
+          lastFit=T.MathUtils.lerp(distances[lo],distances[hi],u);
+        }
+      }
       explode=value;pose(time,explode);ground();if(initialized)frame();if(cut)clipping();
     }
+    function setExplosionTarget(value){
+      if(!Number.isFinite(value)||value<0||value>1)throw RangeError('Use an exploded amount between zero and one');
+      if(focus)leaveFocus();
+      const now=performance.now();advanceClock(now);
+      if(!continuousExplosion||window.matchMedia?.('(prefers-reduced-motion: reduce)').matches){spreadTarget=null;setExplosion(value);}
+      else {if(spreadTarget===null)spreadStamp=now;spreadTarget=value;}
+      changed();
+    }
+    function advanceSpread(now){
+      if(spreadTarget===null)return;
+      const dt=Math.max(0,Math.min(.04,(now-spreadStamp)*.001));spreadStamp=now;
+      const difference=spreadTarget-explode;
+      const change=Math.sign(difference)*Math.min(Math.abs(difference)*(1-Math.exp(-22*dt)),dt*1.65);
+      if(Math.abs(difference)<.00005){const end=spreadTarget;spreadTarget=null;setExplosion(end);changed();}
+      else setExplosion(explode+change);
+    }
     function getState(){
-      return {explode,cutThrough:focus?focus.cut:cut,playing,speed,navigation,labels:labelsEnabled,emphasizeSelection,
+      return {explode,explodeTarget:spreadTarget??explode,cutThrough:focus?focus.cut:cut,playing,speed,navigation,labels:labelsEnabled,emphasizeSelection,
         selected:selection?.item.spec.id||null,focused:Boolean(focus),phase:displayedPhase(),cycle:displayedTime(),
         inspectionHeld:inspectionHeld(),resumeCycle:time};
     }
@@ -441,6 +471,7 @@ const Asset3D = (() => {
     }
     function enterFocus() {
       if(!selection||focus)return;
+      spreadTarget=null;
       const item=selection.item,instrument=item.spec.instrument||selection.body.userData.geometrySpec.instrument;
       const companions=[...byId.values()].filter(o=>o===item||(instrument&&o.spec.instrument===instrument));
       const targets=companions.flatMap(o=>o.bodies);
@@ -488,7 +519,7 @@ const Asset3D = (() => {
     function reset(){
       advanceClock(performance.now());
       if(focus)leaveFocus();
-      controls.reset();setExplosion(0);setCut(0);choose(null);frame(true);changed();
+      spreadTarget=null;controls.reset();setExplosion(0);setCut(0);choose(null);frame(true);changed();
     }
     function setLighting(settings={}){
       const params={exposure:[renderer,'toneMappingExposure'],environment:[scene,'environmentIntensity'],key:[key,'intensity'],fill:[fill,'intensity'],sky:[sky,'intensity']};
@@ -527,7 +558,7 @@ const Asset3D = (() => {
       if('cycle' in patch||'playing' in patch||'speed' in patch||'explode' in patch)advanceClock(performance.now());
       if(focus&&('explode' in patch||'cutThrough' in patch||patch.labels===false))leaveFocus();
       if('cycle' in patch){time=patch.cycle;pose(time,focus?0:explode);}
-      if('explode' in patch)setExplosion(patch.explode);
+      if('explode' in patch){spreadTarget=null;setExplosion(patch.explode);}
       if('cutThrough' in patch)setCut(patch.cutThrough);
       if('labels' in patch)labelsEnabled=patch.labels;
       if('emphasizeSelection' in patch)emphasizeSelection=patch.emphasizeSelection;
@@ -574,6 +605,7 @@ const Asset3D = (() => {
     let lastStageLabel;
     function draw(now){
       advanceClock(now);
+      advanceSpread(now);
       pose(time,focus?0:explode);if(cut)clipping();
       if(focus){
         const center=focusBounds().getCenter(new T.Vector3());tmp.copy(center).sub(focusCenter);camera.position.add(tmp);controls.target.add(tmp);focusCenter.copy(center);
@@ -607,7 +639,7 @@ const Asset3D = (() => {
         return [id,{value,formatted:AssemblyDial.formatReading(dial,value),unit:dial.unit}];
       }));
     }
-    const controller={getState,getReadings,setState,frameRegion,setTheme,setLighting,getStyle:toon.get,setStyle(preset){toon.set(preset);emit('stylechange',toon.get());},reset,destroy,selectPart:id=>choose(id),
+    const controller={getState,getReadings,setState,setExplosionTarget,frameRegion,setTheme,setLighting,getStyle:toon.get,setStyle(preset){toon.set(preset);emit('stylechange',toon.get());},reset,destroy,selectPart:id=>choose(id),
       focusPart(id){if(id && id!==selection?.item.spec.id)choose(id);if(!selection)return;if(!labelsEnabled)setState({labels:true});enterFocus();},
       backToAssembly:leaveFocus,
       on(type,callback){const handler=e=>callback(e.detail);events.addEventListener(type,handler);return ()=>events.removeEventListener(type,handler);}

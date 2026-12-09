@@ -102,8 +102,9 @@ const AssemblyGeometry = (() => {
     const sectionPoints=p.outer?
       [[0,-.575],[.31,-.575],[.43,-.54],[.43,-.495],[.33,-.495],[.33,.495],[.43,.495],[.43,.54],[.31,.575],[0,.575]]:
       [[.35,-.232],[.65,-.232],[.74,-.205],[.74,.205],[.65,.232],[.35,.232],[.35,-.232]];
+    const axialSize=p.outer&&p.pinSpan!==undefined?p.pinSpan/1.15:width;
     for(const x of [-pitch/2,pitch/2]){
-      const hardware=new T.LatheGeometry(sectionPoints.map(([radius,z])=>new T.Vector2(radius*r,z*width)),16);
+      const hardware=new T.LatheGeometry(sectionPoints.map(([radius,z])=>new T.Vector2(radius*r,z*axialSize)),16);
       surfaces.push(hardware.rotateX(Math.PI/2).translate(x,0,0));
     }
     const pos=[],normals=[],uv=[];

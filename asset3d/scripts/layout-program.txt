@@ -11,3 +11,5 @@ Pure math helpers are available for measured articulated or directional movement
 When all rigid-body motions are specified in the layout, set out.motionSolved=true to run the source-based phase, stroke and joint checks before commissioning surface groups. Preserve these transforms during surface construction.
 To apply already calculated fields, use applyLayout({parts:{partId:{at, parent, motion}},landmarks:{name:point},groups:{groupId:instructions}}). Supply only properties that change. A null optional part property removes it.
 Use optional integer decimals (0–6) on an instrument to match the precision of its source. Its live numerical values remain available, and both viewers expose a formatted reading. Choose separate stages when comparing a measured result and a prediction.
+
+Plan the smallest source-supported, removable units and the interfaces used to inspect them. Preserve signed datum planes, physically open holes and the source-supported order of parts along an axle or through a layer.

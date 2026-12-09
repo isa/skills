@@ -6,10 +6,12 @@ async function exportAssemblyGLB(s){
   root.userData={asset3d_source:JSON.stringify(s),asset3d_format:s.format,asset3d_period:s.period};
   scene.add(root);
   const parts=new Map(),motions=[],materials=new Map(),patterns=new Map(),revealGates=new Map();
+  const layout=s.view?.explosion,smoothInspection=layout?.version===2;
   const stepsByPart=new Map(s.parts.map(p=>[p.id,AssemblyExplosion.entry(s,p)]));
   const explodedTime=AssemblyExplosion.exchangeTimeline([...stepsByPart.values()]);
   const explodedDuration=explodedTime.frameCount/60;
-  if(s.view?.explosion)root.userData.asset3d_explosion_frames=explodedTime.frameCount;
+  if(layout)root.userData.asset3d_explosion_frames=explodedTime.frameCount;
+  if(smoothInspection)root.userData.asset3d_explosion_plan=JSON.stringify(layout);
   const inventory=new Map((s.physicalInventory||[]).map(p=>[p.id,p.groups]));
 
   function patternTexture(finish){
@@ -81,8 +83,8 @@ async function exportAssemblyGLB(s){
     const partGate=attachMotion(frame,p);if(partGate)frame.add(partGate);
     let surfaces=partGate||frame;
     const step=stepsByPart.get(p.id);
-    if(s.view?.explosion)frame.userData.asset3d_inspection=JSON.stringify(step);
-    if(step.mode==='reveal'){
+    if(layout)frame.userData.asset3d_inspection=JSON.stringify(layout.parts[p.id]);
+    if(!smoothInspection && step.mode==='reveal'){
       const gate=new T.Group();gate.name=p.id+' inspection visibility';gate.userData.asset3d_reveal=p.id;
       surfaces.add(gate);surfaces=gate;revealGates.set(p.id,gate);
     }
@@ -166,22 +168,29 @@ async function exportAssemblyGLB(s){
   }
   root.updateMatrixWorld(true);
   const spread=[];
+  // The live v2 route eases between stops. Bake its actual world displacement at
+  // every exchange frame so Blender and FBX retain the acceleration within each leg.
+  const inspectionFrames=smoothInspection
+    ?Array.from({length:explodedTime.frameCount+1},(_,i)=>i):explodedTime.frames;
+  const inspectionSeconds=inspectionFrames.map(f=>f/60);
+  const inspectionAmounts=smoothInspection
+    ?inspectionFrames.map(f=>AssemblyExplosion.amountAt(explodedTime,f)):explodedTime.stops;
   for(const p of s.parts){
     const part=parts.get(p.id),step=stepsByPart.get(p.id),parentStep=stepsByPart.get(p.parent);
     const start=part.getWorldPosition(new T.Vector3());
-    const seconds=explodedTime.frames.map(f=>f/60),values=[];
+    const values=[];
     // Each frame keeps its original operating parent. Subtract its parent's own
     // scheduled world displacement so virtual extraction never moves another part.
-    for(const u of explodedTime.stops){
+    for(const u of inspectionAmounts){
       const world=start.clone().add(new T.Vector3(...AssemblyExplosion.displacement(step,u)));
       if(parentStep)world.sub(new T.Vector3(...AssemblyExplosion.displacement(parentStep,u)));
       values.push(...part.parent.worldToLocal(world).toArray());
     }
-    spread.push(new X.VectorKeyframeTrack(part.uuid+'.position',seconds,values));
+    spread.push(new X.VectorKeyframeTrack(part.uuid+'.position',inspectionSeconds,values));
     const gate=revealGates.get(p.id);
     if(gate){
-      const scales=explodedTime.stops.flatMap(u=>{const a=AssemblyExplosion.visibility(step,u);return [a,a,a];});
-      spread.push(new X.VectorKeyframeTrack(gate.uuid+'.scale',seconds,scales));
+      const scales=inspectionAmounts.flatMap(u=>{const a=AssemblyExplosion.visibility(step,u);return [a,a,a];});
+      spread.push(new X.VectorKeyframeTrack(gate.uuid+'.scale',inspectionSeconds,scales));
     }
   }
   // NLA and FBX mixers may zero an unkeyed translation or scale when switching

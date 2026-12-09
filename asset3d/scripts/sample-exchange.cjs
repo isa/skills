@@ -7,8 +7,35 @@ const doc=JSON.parse(glb.subarray(20,20+glb.readUInt32LE(12)));
 const root=doc.nodes.find(n=>n.extras?.asset3d_source),cycles=root.extras.asset3d_operating_periods;
 const parts=new Map(),rig=motion.rig(scene);
 const entries=new Map(scene.parts.map(p=>[p.id,explosion.entry(scene,p)])),timeline=explosion.exchangeTimeline([...entries.values()]);
-const planned=scene.view?.explosion?.version===1;
+const version=scene.view?.explosion?.version,smooth=version===2,planned=smooth||version===1;
 const expected={period:scene.period,cycles,poses:[],meshes:{}};
+if(smooth){
+  if(root.extras.asset3d_explosion_frames!==timeline.frameCount ||
+     !require('node:util').isDeepStrictEqual(JSON.parse(root.extras.asset3d_explosion_plan),scene.view.explosion))
+    throw Error('GLB lost the complete inspection route');
+  if(doc.nodes.some(n=>n.extras?.asset3d_reveal))throw Error('Smooth inspection introduced a visibility gate');
+  const clip=doc.animations.find(a=>a.name==='Exploded view'),binStart=28+glb.readUInt32LE(12);
+  for(const channel of clip.channels){
+    const {path:property,node}=channel.target,sampler=clip.samplers[channel.sampler];
+    if(property==='translation' && doc.nodes[node]?.extras?.asset3d_id){
+      if((sampler.interpolation||'LINEAR')!=='LINEAR')throw Error('Inspection translation must interpolate continuously between its checked samples');
+      continue;
+    }
+    // The exchange file may contain constant operating rest keys. Inspect all
+    // non-part-translation outputs, including any keys between sampled poses.
+    const a=doc.accessors[sampler.output],v=doc.bufferViews[a.bufferView];
+    const width={SCALAR:1,VEC3:3,VEC4:4}[a.type];
+    if(!width||a.componentType!==5126||a.sparse)throw Error('Unexpected inspection animation accessor for '+property);
+    const start=binStart+(v.byteOffset||0)+(a.byteOffset||0),stride=v.byteStride||width*4;
+    const cubic=sampler.interpolation==='CUBICSPLINE',first=cubic?1:0;
+    for(let i=0;i<a.count;i++)for(let k=0;k<width;k++){
+      const ref=cubic&&i%3!==1?0:glb.readFloatLE(start+first*stride+4*k);
+      const value=glb.readFloatLE(start+i*stride+4*k);
+      if(!Number.isFinite(value)||Math.abs(value-ref)>1e-7)
+        throw Error('Smooth inspection animated '+property+' on '+(doc.nodes[node]?.name||'a non-part target'));
+    }
+  }
+}
 for(const p of scene.parts){
   const frame=rig.frames.get(p.id);
   const meshes=p.pieces.map((piece,i)=>{
@@ -33,7 +60,13 @@ const phases=[0,.131,.31,.51,.749,.94,1];
 const samples=[...new Set([...phases.map(f=>Math.round(60*scene.period*f)),Math.round(end*.57),end])]
   .map(frame=>({clip:'Operating cycle',frame}));
 const inspectionFrames=new Set([0,Math.round(timeline.frameCount/2),timeline.frameCount]);
-for(const step of entries.values()){
+if(smooth){
+  for(let f=0;f<=timeline.frameCount;f++)inspectionFrames.add(f);
+  for(let i=1;i<timeline.frames.length;i++){
+    const from=timeline.frames[i-1],to=timeline.frames[i];
+    for(const fraction of [.15,.35,.65,.85])inspectionFrames.add(Math.floor(from+(to-from)*fraction)+.5);
+  }
+}else for(const step of entries.values()){
   const keys=explosion.keys(step).map(u=>explosion.frameAt(timeline,u));
   for(let i=0;i<keys.length;i++){
     inspectionFrames.add(keys[i]);
@@ -53,7 +86,15 @@ for(const sample of samples){
   for(const p of scene.parts){
     const frame=rig.frames.get(p.id),pivot=frame.getWorldPosition(new T.Vector3()),step=entries.get(p.id);
     const offset=new T.Vector3(...explosion.displacement(step,amount));
+    if(smooth && exploded && !Number.isInteger(sample.frame)){
+      // The exchange curve interpolates the checked C2 route samples on one
+      // straight leg. Verify its actual interpolation in all three importers.
+      const lo=Math.floor(sample.frame),hi=Math.ceil(sample.frame);
+      offset.fromArray(explosion.displacement(step,explosion.amountAt(timeline,lo)))
+        .lerp(new T.Vector3(...explosion.displacement(step,explosion.amountAt(timeline,hi))),sample.frame-lo);
+    }
     const alpha=explosion.visibility(step,amount),displaced=pivot.clone().add(offset);
+    if(smooth && alpha!==1)throw Error('The inspection changed the visibility of '+p.id);
     if(planned){origins[p.id]=[displaced.x,-displaced.z,displaced.y];if(step.mode==='reveal')scaleGates[p.id]=alpha;}
     if(planned&&exploded){
       // Blender's local X, Y and Z correspond to native X, -Z and Y.

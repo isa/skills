@@ -135,24 +135,81 @@ def reference_figures(reference, directory, scene, cache):
 
 
 def measure(scene_file):
-    result=subprocess.run(['node',str(SCRIPTS/'measure.cjs'),str(scene_file)],capture_output=True,text=True,timeout=240)
+    result=subprocess.run(['node',str(SCRIPTS/'measure.cjs'),str(scene_file)],capture_output=True,text=True,timeout=1800)
     if result.returncode not in (0,1) or not result.stdout.strip():
         raise ValueError('Could not measure the model. '+result.stderr[-1000:])
     return json.loads(result.stdout)
 
 
-def prepare_explosion(scene, force=False):
+def prepare_explosion(scene, author=None, findings=()):
     view=scene["view"]
-    fingerprint=digest([view.get("cameraDirection"),{k:scene.get(k) for k in
+    plan=scene.get("inspection",{})
+    geometry=digest([view.get("cameraDirection"),{k:scene.get(k) for k in
         ("parts","tracks","instruments","drives","period","playback")}])
-    existing=view.get("explosion")
-    if existing and not force and existing.get("geometryFingerprint",fingerprint)==fingerprint:
-        return
-    result=subprocess.run(["node",str(SCRIPTS/"measure.cjs"),"--fit-explosion"],
-                          input=json.dumps(scene),text=True,capture_output=True,timeout=120)
-    if result.returncode:
-        raise ValueError("Could not fit the exploded inspection drawing. "+result.stderr[-1200:])
-    view["explosion"]={**json.loads(result.stdout),"geometryFingerprint":fingerprint}
+    existing=view.get("explosion") or {}
+    explicit=plan.get("explodedLayout")
+    def use(layout):
+        if layout.get("version")!=2:
+            raise ValueError("A new exploded layout needs full-size continuous paths (version 2)")
+        view["explosion"]={**layout,"geometryFingerprint":geometry}
+    if not findings:
+        if explicit:
+            use(explicit)
+            return
+        if existing.get("version")==2 and existing.get("geometryFingerprint",geometry)==geometry:
+            use(existing)
+            return
+        result=subprocess.run(["node",str(SCRIPTS/"measure.cjs"),"--fit-explosion"],
+                              input=json.dumps(scene),text=True,capture_output=True,timeout=300)
+        if result.returncode==0:
+            use(json.loads(result.stdout))
+            return
+        findings=[{"fit":result.stderr[:1600]}]
+    if author is None:
+        raise ValueError("An authored withdrawal path is needed. "+str(findings)[:1200])
+    # The selected author chooses physical interfaces. The host retrieves sources and
+    # runs geometry probes using the original scene, just as it does for source research.
+    folder=author.work/"withdrawal"/digest([geometry,findings,explicit,existing.get("parts")])
+    file=folder/"draft.scene"
+    write_json(file,scene)
+    index={p["id"]:[g.get("featureName",g.get("shape")) for g in p["pieces"]] for p in scene["parts"]}
+    instructions=("Plan real disassembly or a geological/biological section from these sources, surface names and failures. "
+        "Return a JSON object with probes (moving part IDs, against if needed, signed unit direction, travel in scene units), "
+        "an order of withdrawal, and any smallest necessary compounds with their physical reason. Specify opening, "
+        "unthreading, pressure release or articulation when necessary. Identify impossible source geometry to repair. "
+        "All other parts stay continuously present at full size. Never authorize pass-through for an invalid starting assembly.")
+    task={"title":scene["title"],"scope":scene["scope"],"sources":scene["sources"],"pieces":index,"findings":findings}
+    memo=folder/"author-plan.json"
+    if not memo.exists():
+        raw,cut=author.complete("withdrawal-plan",[{"role":"system","content":instructions},{"role":"user","content":json.dumps(task)}],{"type":"json_object"},3200)
+        if cut:raise ValueError("The withdrawal plan was incomplete. "+str(file))
+        write_json(memo,json.loads(raw))
+    proposal=json.loads(memo.read_text(encoding="utf-8"))
+    outputs=[]
+    for i,probe in enumerate(proposal.get("probes",[])[:24]):
+        if not isinstance(probe,dict):continue
+        query=folder/f"probe-{i}.json"
+        write_json(query,probe)
+        run=subprocess.run(["node",str(SCRIPTS/"measure.cjs"),"--probe-withdrawal",str(file),str(query)],capture_output=True,text=True,timeout=180)
+        outputs.append(json.loads(run.stdout) if run.returncode==0 else {"error":run.stderr[:700]})
+    facts=folder/"probes.json"
+    write_json(facts,outputs)
+    target=folder/"withdrawal.json"
+    request={"draft":str(file.resolve()),"authorPlan":str(memo.resolve()),"measurements":str(facts.resolve()),"write":str(target.resolve()),
+             "findings":findings,"inspector":str((SCRIPTS/"measure.cjs").resolve())}
+    host=Author("host","withdrawal-tools","",author.work)
+    raw,_=host.complete("withdrawal-evidence",[{"role":"system","content":
+        "Run the reported probes and any necessary additional ones. Open the reference. Verify each initial fit and the geometry of its signed release. Use the selected author's physical service instructions. "
+        "Write the complete version 2 layout (stops, paths, clearance and documented seats/compounds) in the requested file. "
+        'Run --check-explosion on a private copy with that layout, repair and repeat. Return {"ready":true}'
+        " when the file passes, or a JSON object with geometryRepair describing the specific impossible mesh, its part ID, and source correction. A separated group must remain independently inspectable."},
+        {"role":"user","content":json.dumps(request)}],{"type":"json_object"},1000)
+    result=json.loads(raw)
+    if result.get("geometryRepair"):
+        return {"id":"physical-withdrawal","pass":False,"correction":result["geometryRepair"]}
+    if result.get("ready") is not True or not target.exists():raise ValueError("Incomplete withdrawal evidence at "+str(folder))
+    use(json.loads(target.read_text(encoding="utf-8")))
+    if explicit:plan["explodedLayout"]=deepcopy(view["explosion"])
 
 
 def visuals(author, folder, scene_file, runtime):
@@ -210,13 +267,22 @@ def review(scene, author, runtime, design, apply_edits, verify, physical_review=
     scene=deepcopy(scene)
     previous=scene.pop('inspectionReview',None)
     rules=hashlib.sha256(runtime.encode())
-    for filename in ('gauntlet.py','inspection.py','measure.cjs','mesh-distance.cjs','mesh-islands.cjs','section-span.cjs','explosion-inspection.cjs','review-views.mjs','visual_prompt.txt'):
+    for filename in ('gauntlet.py','inspection.py','measure.cjs','mesh-distance.cjs','mesh-islands.cjs','section-span.cjs','explosion-inspection.cjs','withdrawal.cjs','swept-mesh.cjs','review-views.mjs','visual_prompt.txt'):
         rules.update((SCRIPTS/filename).read_bytes())
     plan=scene['inspection']
     validate_plan(plan,scene['sources'],scene.get('playback','loop'))
     seen=set();escalated=False
+    pending_withdrawal=[]
     for attempt in range(5):
-        prepare_explosion(scene)
+        issue=prepare_explosion(scene,author,pending_withdrawal)
+        pending_withdrawal=[]
+        if issue:
+            if scene.get("authorship",{}).get("mode")!="model-programs":raise ValueError(str(issue))
+            import author_geometry
+            scene=author_geometry.repair(author,scene,[issue],verify,[])
+            if physical_review:physical_review(scene)
+            previous=None
+            continue
         witness=digest([rules.hexdigest(),scene])
         folder=author.work/'inspection'/witness
         folder.mkdir(parents=True,exist_ok=True)
@@ -254,7 +320,7 @@ def review(scene, author, runtime, design, apply_edits, verify, physical_review=
         findings=json.dumps(failures,ensure_ascii=False)
         print('Review requires revision. '+findings[:800]+'  '+str(folder),file=sys.stderr)
         if any(row.get("id") in ("exploded-positions","exploded-travel") for row in failures) and not repeated:
-            prepare_explosion(scene,force=True)
+            pending_withdrawal=failures
             previous=None
             continue
         if attempt==4 or (escalated and repeated):
@@ -298,3 +364,5 @@ def review(scene, author, runtime, design, apply_edits, verify, physical_review=
         scene=corrected(patch)
         if physical_review:physical_review(scene)
         previous=None
+
+    raise ValueError("The selected author could not resolve the physical withdrawal after five revisions")

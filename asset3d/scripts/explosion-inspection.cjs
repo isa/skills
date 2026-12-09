@@ -3,8 +3,6 @@ const T = require('../assets/vendor.js');
 const E = require('../assets/explosion.js');
 
 const cameras = [[840, 590], [390, 500]];
-const mid = ([a,b]) => (a+b)/2;
-const size = ([a,b]) => b-a;
 const spanGap = (a,b) => Math.max(b[0]-a[1], a[0]-b[1]);
 
 function measureParts(scene, groups) {
@@ -37,9 +35,9 @@ function measureParts(scene, groups) {
       return box;
     });
     assembled.union(frameBox);
-    return {id,bounds,pieces,frameBox};
+    return {id,bounds,pieces,frameBox,surfaces:meshes.map(({geometry,node})=>({geometry,matrix:node.matrixWorld.clone()}))};
   });
-  return {items,axes,diagonal:assembled.getSize(new T.Vector3()).length()};
+  return {items,axes,diagonal:assembled.getSize(new T.Vector3()).length(),scene};
 }
 
 function projectOffset(offset,axes) {
@@ -154,6 +152,7 @@ function endpointReport(data,table,clearance) {
 }
 
 function inspect(data,layout) {
+  if(layout.version===2)return require('./withdrawal.cjs').inspect(data,layout);
   const table=entries(data,layout),minimum=data.diagonal*.012;
   const final=endpointReport(data,table,Math.max(minimum,layout.clearance)),failures=[];
   let failureCount=0;
@@ -167,85 +166,4 @@ function inspect(data,layout) {
           inspectionReveals:data.items.filter(i=>table[i.id].mode==='reveal').map(i=>i.id)}];
 }
 
-function shelfLayout(data,padding) {
-  const parts=[...data.items].sort((a,b)=>mid(b.bounds[4])-mid(a.bounds[4]) || mid(a.bounds[3])-mid(b.bounds[3]) || a.id.localeCompare(b.id));
-  const width=p=>size(p.bounds[3]),height=p=>size(p.bounds[4]);
-  const area=parts.reduce((sum,p)=>sum+(width(p)+padding)*(height(p)+padding),0);
-  let best;
-  for(const ratio of [.82,1,1.15,1.35,1.6,1.9,2.25]) {
-    const limit=Math.max(...parts.map(width),Math.sqrt(area*ratio)),rows=[];
-    let row;
-    for(const p of parts){
-      if(!row || row.width+padding+width(p)>limit){row={members:[],width:0,height:0};rows.push(row);}
-      row.width+=(row.members.length?padding:0)+width(p);row.height=Math.max(row.height,height(p));
-      row.members.push(p);
-    }
-    const w=Math.max(...rows.map(r=>r.width)),h=rows.reduce((sum,r)=>sum+r.height,0)+padding*(rows.length-1);
-    const score=Math.max(w/1.34,h)+.03*(w+h);
-    if(!best || score<best.score)best={rows,score,h};
-  }
-  const centers=data.axes.slice(3).map((_,i)=>(Math.min(...parts.map(p=>p.bounds[3+i][0]))+Math.max(...parts.map(p=>p.bounds[3+i][1])))/2);
-  const table={};
-  let y=centers[1]+best.h/2;
-  for(const row of best.rows){
-    let x=centers[0]-row.width/2;
-    for(const p of row.members.sort((a,b)=>mid(a.bounds[3])-mid(b.bounds[3]) || a.id.localeCompare(b.id))) {
-      const at=[x+width(p)/2,y-row.height/2,centers[2]],off=new T.Vector3();
-      for(let k=0;k<3;k++)off.addScaledVector(data.axes[3+k],at[k]-mid(p.bounds[k+3]));
-      table[p.id]={offset:off.toArray(),mode:'reveal',start:0,end:1};
-      x+=width(p)+padding;
-    }
-    y-=row.height+padding;
-  }
-  return table;
-}
-
-function fit(data) {
-  const clearance=data.diagonal*.015;
-  let layout,report;
-  for(const fraction of [.045,.075,.12,.19,.32,.52,.85,1.4]){
-    layout={version:1,clearance,parts:shelfLayout(data,data.diagonal*fraction)};
-    report=endpointReport(data,layout.parts,clearance);
-    if(report.pass)break;
-  }
-  if(!report.pass)throw Error('Could not give every final part a visible gap: '+JSON.stringify(report.failures));
-  const order=[...data.items].sort((a,b)=>size(b.bounds[3])*size(b.bounds[4])-size(a.bounds[3])*size(a.bounds[4]));
-  const windows=[[0,1],[.10,.90],[.20,.80],[0,.40],[.60,1],[.40,.60],[.4,.5],[.5,.6]];
-  const clear=(part,step)=>data.items.every(other=>other===part ||
-    !pathConflict(part,other,step,layout.parts[other.id],data.axes,data.diagonal*1e-8));
-  for(const part of order){
-    const original=layout.parts[part.id];
-    const routes=[null];
-    for(const axis of data.axes)for(const sign of [-1,1]){
-      // Withdraw along a shaft or viewing axis before carrying the part to its final cell.
-      const travel=axis.clone().multiplyScalar(sign*data.diagonal*.55);
-      routes.push(travel.toArray());
-    }
-    choose:for(const via of routes)for(const [start,end] of windows){
-      const proposed={...original,mode:'slide',start,end,...(via?{via}:{})};
-      if(clear(part,proposed)){
-        layout.parts[part.id]=proposed;break choose;
-      }
-    }
-  }
-  // Stagger cutaway reveals so that visible context remains while a captured member changes views.
-  const fadeWindows=[[0,.3],[.175,.475],[.35,.65],[.525,.825],[.7,1],[0,.55],[.45,1],[.15,.85],[0,1]];
-  for(const part of order){
-    if(layout.parts[part.id].mode!=='reveal')continue;
-    let best=Infinity,chosen=layout.parts[part.id];
-    for(const [start,end] of fadeWindows){
-      const candidate={...chosen,start,end};
-      if(!clear(part,candidate))continue;
-      let cost=0;
-      for(let i=0;i<=40;i++){
-        const missing=order.reduce((sum,other)=>sum+1-E.visibility(other===part?candidate:layout.parts[other.id],i/40),0);
-        cost+=missing*missing;
-      }
-      if(cost<best){chosen=candidate;best=cost;}
-    }
-    layout.parts[part.id]=chosen;
-  }
-  return layout;
-}
-
-module.exports={measureParts,fit,inspect};
+module.exports={measureParts,fit:data=>require('./withdrawal.cjs').fit(data),inspect,endpointReport,sweptInterval,projectOffset};

@@ -24,7 +24,7 @@ viewer=Asset3D.mount(el('asset'),scene,{
   initialState:{playing:true}
 });
 for(const p of scene.parts)el('part').add(new Option(p.name,p.id));
-el('spread').oninput=e=>viewer.setState({explode:e.target.value/100});
+el('spread').oninput=e=>viewer.setExplosionTarget(e.target.value/100);
 el('section').oninput=e=>viewer.setState({cutThrough:e.target.value/100});
 el('labels').onchange=e=>viewer.setState({labels:e.target.checked});
 el('part').onchange=e=>viewer.selectPart(e.target.value||null);
@@ -37,6 +37,7 @@ viewer.on('statechange',st=>{
   el('part').value=st.selected||'';el('part').disabled=!st.labels;el('focus').disabled=!st.labels||!p;
   el('focus').textContent=st.focused?'Back to assembly':'Enlarge part';
   el('spread').disabled=el('section').disabled=st.focused;
+  el('spread').value=Math.round(st.explodeTarget*100);el('section').value=Math.round(st.cutThrough*100);
   el('play').textContent=st.playing?'Pause':'Play';
   el('speed').value=String(st.speed);el('navigation').value=st.navigation;
   el('readout').hidden=!st.labels||!p;
