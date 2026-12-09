@@ -1,14 +1,31 @@
 # Embed an Asset3D scene
 
-Open `embed.html` to try the model in a second interface. It has its own color palette, buttons, sliders and part inspector. All dependencies ship in this folder.
+Open `viewer.html` for the complete inspector or `embed.html` for a second interface with its own palette and controls. Both use the same model. All browser dependencies ship in this folder.
 
-`scene.json` holds the assembly. `asset3d.js` provides the canvas renderer and its pinned Three.js runtime. In a served app, load the runtime once, give the canvas explicit CSS width and height, then mount it.
+## Choose a model file
+
+| File | Contents and intended use |
+| --- | --- |
+| `<name>.scene` | The authoritative, versioned JSON for Asset3D. It retains the procedural geometry, pivots, materials, instrument scales, analytic motion, mechanical checks, per-part explanations and viewer settings. Use this with `asset3d.js` to reproduce the interactive exhibit. |
+| `<name>.glb` | A self-contained glTF 2.0 model for interchange. It includes named physical part nodes, mesh normals and available UVs, PBR materials, embedded texture maps and two independent animation clips named **Operating cycle** and **Exploded view**. |
+| `<name>.blend` | An editable Blender project with the part hierarchy, packed textures and two named Actions. Play the timeline to see the operating cycle followed by the explosion. Timeline markers identify the transition. The complete native scene is also available in the Text Editor as `model.scene`. |
+| `<name>.fbx` | A binary FBX with the physical meshes, UVs, materials, embedded textures and baked animation on one timeline. The root's `asset3d_frame_ranges` custom property gives both inclusive ranges at 60 fps. An importer's animation offset may shift them. |
+
+Each binary export carries the complete native scene as `asset3d_source` on the assembly root. Each part carries its stable ID, label, purpose and explosion vector. Modeled dial artwork and supported procedural finishes are baked into portable textures. Material appearance, particularly transparency and metallic highlights in FBX, depends on the importing renderer. The toon shader, dark-gray feature edges, section slider and HTML inspection controls are implemented by the browser runtime. An interchange player can play the exported motions or a host can read the native source to implement its own interactions.
+
+The supplied HTML loads its sibling `.scene` by default over HTTP or HTTPS. Double-clicking the HTML uses its embedded snapshot because browsers restrict sibling file reads. A missing sidecar or an offline fetch also uses that snapshot. An invalid served scene reports an error. `scene.json` is a byte-identical compatibility copy at export time. Edit the named `.scene` for a served viewer, or regenerate the pack to refresh every representation.
+
+## Mount the canvas
+
+Load `asset3d.js` once and give the canvas explicit CSS width and height. Substitute your pack's scene filename in the example.
 
 ```html
 <canvas id="machine" style="display:block;width:100%;height:60vh;touch-action:none"></canvas>
 <script src="./asset3d.js"></script>
 <script type="module">
-  const scene = await (await fetch('./scene.json')).json();
+  const response = await fetch('./microscope.scene');
+  if (!response.ok) throw new Error('Could not load the model');
+  const scene = await response.json();
   const viewer = Asset3D.mount(document.querySelector('#machine'), scene, {
     theme: {
       background: null,
@@ -27,7 +44,7 @@ Open `embed.html` to try the model in a second interface. It has its own color p
 </script>
 ```
 
-A transparent background lets the host supply its own backdrop. The host owns fonts, layout, controls, annotations and accessibility. A second mount creates an independent viewer. Call `viewer.destroy()` when unmounting.
+For the sidecar and offline snapshot behavior used by the supplied viewers, `Asset3D.loadScene(element)` accepts an `application/json` script containing the snapshot and a `data-src` attribute naming the scene. A transparent background lets the host supply its own backdrop. The host owns fonts, layout, controls, annotations and accessibility. A second mount creates an independent viewer. Call `viewer.destroy()` when unmounting.
 
 ## Controller
 
@@ -65,4 +82,4 @@ Reviewed custom scenes include `physicalInventory`. Its inclusive per-part piece
 
 Each part has a stable `id`, a `name`, a `why` label, a shell flag, a local rest origin `at`, optional rest rotations in degrees, and local geometric `pieces`. A parent transmits operating motion. A part's `explode` vector is in world axes and affects only the inspection display. Instruments include an ordered scale and phase/value samples. The pointer, enlarged scale and text reading share one value. Runtime inspection settings leave the input scene data intact.
 
-The standalone HTML also contains the independent runtime under the script ID `asset3d-runtime` and the JSON under `scene-data`. The embed kit is the ready-to-copy version of those two sections.
+The standalone HTML also contains the independent runtime under the script ID `asset3d-runtime` and the JSON under `scene-data`. The pack also provides those resources as independent files.

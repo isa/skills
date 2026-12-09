@@ -1,65 +1,26 @@
 #!/usr/bin/env node
-/* Smoke-test the delivered file through Chrome's normal input and rendering APIs. */
-import {spawn} from 'node:child_process';
-import {access, mkdtemp, mkdir, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {access,mkdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {once} from 'node:events';
+import {withBrowser} from './browser.mjs';
 const [file,destination]=process.argv.slice(2);
 if(!file || !destination){console.error('Usage: node check-view.mjs file.html scratch-capture-directory');process.exit(2);}
-let executable;
-for(const candidate of [process.env.ASSET3D_CHROME,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser']){
-  if(!candidate)continue;try{await access(candidate);executable=candidate;break;}catch{}
-}
-if(!executable)throw Error('Set ASSET3D_CHROME to a Chrome or Chromium executable.');
 await access(file);await mkdir(destination,{recursive:true});
-const profile=await mkdtemp(path.join(tmpdir(),'asset3d-review-'));
-const chrome=spawn(executable,['--headless=new','--remote-debugging-pipe','--no-first-run','--no-default-browser-check','--disable-background-networking','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']});
-const closed=once(chrome,'exit');
-let serial=0,buffer=Buffer.alloc(0),session;
-const waiting=new Map(),errors=[],requests=[];
-chrome.stdio[4].on('data',data=>{
-  buffer=Buffer.concat([buffer,data]);let end;
-  while((end=buffer.indexOf(0))!==-1){
-    const msg=JSON.parse(buffer.subarray(0,end));buffer=buffer.subarray(end+1);
-    if(msg.id && waiting.has(msg.id)){const job=waiting.get(msg.id);waiting.delete(msg.id);clearTimeout(job.timer);if(msg.error)job.reject(Error(msg.error.message));else job.resolve(msg.result);}
-    if(msg.method==='Runtime.exceptionThrown')errors.push(msg.params.exceptionDetails.exception?.description||msg.params.exceptionDetails.text);
-    if(msg.method==='Runtime.consoleAPICalled'&&msg.params.type==='error')errors.push(msg.params.args.map(a=>a.value||a.description).join(' '));
-    if(msg.method==='Network.requestWillBeSent'&&/^https?:/i.test(msg.params.request.url))requests.push(msg.params.request.url);
+await withBrowser(async({send,evaluate,errors,requests})=>{
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  async function until(expression){
+    const deadline=Date.now()+30000;
+    while(!(await evaluate(expression))){if(errors.length || Date.now()>deadline)throw Error(errors[0]||'Timed out: '+expression);await sleep(90);}
   }
-});
-function send(method,params={},sid=session){
-  const id=++serial;
-  return new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>{waiting.delete(id);reject(Error('Browser timeout at '+method));},25000);
-    waiting.set(id,{resolve,reject,timer});
-    chrome.stdio[3].write(JSON.stringify({id,method,params,...(sid?{sessionId:sid}:{})})+'\0');
-  });
-}
-async function evaluate(expression){
-  const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
-  if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);
-  return r.result.value;
-}
-const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-async function until(expression){
-  const deadline=Date.now()+30000;
-  while(!(await evaluate(expression))){if(errors.length || Date.now()>deadline)throw Error(errors[0]||'Timed out: '+expression);await sleep(90);}
-}
-const assert=(v,msg)=>{if(!v)throw Error(msg);};
-async function act(id,value,event){
-  return evaluate('(()=>{const e=document.getElementById('+JSON.stringify(id)+');'+(value===undefined?'e.click();':'e.value='+JSON.stringify(value)+';e.dispatchEvent(new Event('+JSON.stringify(event)+',{bubbles:true}));')+'})()');
-}
-async function capture(name){
-  await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
-  const shot=await send('Page.captureScreenshot',{format:'png',fromSurface:true});
-  const bytes=Buffer.from(shot.data,'base64');await writeFile(path.join(destination,name+'.png'),bytes);return bytes;
-}
-try{
-  const {targetId}=await send('Target.createTarget',{url:'about:blank'});
-  session=(await send('Target.attachToTarget',{targetId,flatten:true})).sessionId;
-  await Promise.all([send('Page.enable'),send('Runtime.enable'),send('Network.enable')]);
+  const assert=(v,msg)=>{if(!v)throw Error(msg);};
+  async function act(id,value,event){
+    return evaluate('(()=>{const e=document.getElementById('+JSON.stringify(id)+');'+(value===undefined?'e.click();':'e.value='+JSON.stringify(value)+';e.dispatchEvent(new Event('+JSON.stringify(event)+',{bubbles:true}));')+'})()');
+  }
+  async function capture(name){
+    await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+    const shot=await send('Page.captureScreenshot',{format:'png',fromSurface:true});
+    const bytes=Buffer.from(shot.data,'base64');await writeFile(path.join(destination,name+'.png'),bytes);return bytes;
+  }
   await send('Emulation.setDeviceMetricsOverride',{width:1320,height:840,deviceScaleFactor:1,mobile:false});
   await send('Page.navigate',{url:pathToFileURL(path.resolve(file)).href});
   await until("document.querySelector('#view')?.dataset.ready==='true'");
@@ -113,8 +74,4 @@ try{
   assert(await evaluate('document.documentElement.scrollWidth<=innerWidth+1'),'Mobile layout overflows');
   assert(!errors.length,errors.join('\n'));assert(!requests.length,'Unexpected network request: '+requests.join(', '));
   console.log(ids.length+' named parts, working animation, picking, focus, cut, explosion, labels and mobile layout passed offline browser checks.');
-}finally{
-  try{await send('Browser.close',{},null);}catch{}
-  const stop=setTimeout(()=>chrome.kill('SIGTERM'),2000);await closed;clearTimeout(stop);
-  await rm(profile,{recursive:true,force:true,maxRetries:4,retryDelay:150});
-}
+});

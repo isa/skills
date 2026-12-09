@@ -12,13 +12,14 @@ section{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:14px 0}bu
 <section><label>Speed <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><label>Drag <select id="navigation"><option value="orbit">Orbit</option><option value="pan">Pan</option></select></label></section>
 <section><label>Part <select id="part"><option value="">Choose a part</option></select></label><button id="focus" disabled>Enlarge part</button><output id="reading"></output></section>
 
-<script src="asset3d.js"></script><script type="application/json" id="scene">@@SCENE@@</script>
+<script src="asset3d.js"></script><script type="application/json" id="scene"@@SCENE_SOURCE@@>@@SCENE@@</script>
 <script>
-// Inline scene data lets this example run from a file URL. A served app can
-// instead load the identical scene.json using fetch().
-const scene=JSON.parse(document.getElementById('scene').textContent);
+let scene,viewer;
+(async()=>{
+scene=await Asset3D.loadScene(document.getElementById('scene'));
+document.querySelector('h1').textContent=scene.title;
 const el=id=>document.getElementById(id);
-const viewer=Asset3D.mount(el('asset'),scene,{
+viewer=Asset3D.mount(el('asset'),scene,{
   theme:{background:'#dce5e7',palette:{enamel:'#52798d',wood:'#66442f'},edges:'#525962'},
   initialState:{playing:true}
 });
@@ -44,4 +45,5 @@ viewer.on('statechange',st=>{
 });
 Asset3D.attachMarker(viewer,{canvas:el('asset'),svg:el('leader')});
 viewer.on('readingchange',r=>{el('reading').textContent=r.value.toFixed(1)+' '+r.unit;});
+})().catch(error=>{document.getElementById('role').textContent=error.message;document.getElementById('readout').hidden=false;});
 </script></html>

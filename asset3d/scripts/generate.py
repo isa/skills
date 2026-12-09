@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a standalone assembly viewer using the local Qwen4 llama.cpp endpoint."""
+"""Build a standalone assembly viewer and portable model pack with the current agent or a configured model."""
 import argparse
 import copy
 import math
@@ -15,52 +15,21 @@ import subprocess
 import tempfile
 import unicodedata
 import zipfile
-from urllib import error, parse, request
+from urllib import parse
 
 sys.dont_write_bytecode = True
+from interchange import exchange_files, file_lock
+from providers import PROVIDERS, HostReplyNeeded, choose_author, endpoint_url
 from assemblies import build_assembly
 from validate import validate, validate_brief, physical_identity, validate_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets"
 SCRIPTS = ROOT / "scripts"
-DIRECT = request.build_opener(request.ProxyHandler({}))
 
 
 class GenerationError(Exception):
     pass
-
-
-def api(base, route, payload=None):
-    data = None if payload is None else json.dumps(payload).encode()
-    req = request.Request(base + route, data=data, headers={"Content-Type": "application/json"})
-    try:
-        with DIRECT.open(req, timeout=600 if data else 8) as response:
-            return json.load(response)
-    except error.HTTPError as exc:
-        detail = exc.read(900).decode(errors="replace")
-        raise GenerationError(f"llama.cpp returned HTTP {exc.code}: {detail}") from exc
-    except (OSError, ValueError) as exc:
-        raise GenerationError(f"Could not use llama.cpp at {base}: {exc}") from exc
-
-
-def endpoint():
-    base = os.environ.get("ASSET3D_BASE_URL", "http://127.0.0.1:9931/v1").rstrip("/")
-    u = parse.urlsplit(base)
-    if u.scheme not in ("http", "https") or u.hostname not in ("localhost", "127.0.0.1", "::1") or u.username or u.password or u.fragment or u.query:
-        raise GenerationError("ASSET3D_BASE_URL must be a local llama.cpp URL ending in /v1.")
-    return base
-
-
-def model_id(base):
-    models = [m["id"] for m in api(base, "/models").get("data", [])]
-    requested = os.environ.get("ASSET3D_MODEL")
-    matches = [m for m in models if re.search(r"qwen[\s._-]*4", m, re.I) and re.search(r"35[\s._-]*b", m, re.I)]
-    if requested in matches:
-        return requested
-    if not requested and len(matches) == 1:
-        return matches[0]
-    raise GenerationError("Choose a served Qwen4 35B model with ASSET3D_MODEL. Available: " + ", ".join(models))
 
 
 def response_format(system_file):
@@ -84,27 +53,25 @@ def response_format(system_file):
     return {"type":"json_schema","json_schema":{"name":"asset3d_response","schema":schema}}
 
 
-def design(base, model, system_file, task, check, budget):
+def design(author, system_file, task, check, budget):
     system_prompt = (SCRIPTS / system_file).read_text()
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": task}]
     for attempt in range(3):
-        reply = api(base, "/chat/completions", {
-            "model": model, "temperature": 0, "seed": 4133, "max_tokens": budget,
-            "chat_template_kwargs": {"enable_thinking": False},
-            "response_format": response_format(system_file), "messages": messages,
-        })
-        choice = reply.get("choices", [{}])[0]
-        content = choice.get("message", {}).get("content") or ""
+        content, truncated = author.complete(system_file, messages, response_format(system_file), budget)
         try:
-            if choice.get("finish_reason") == "length":
+            if truncated:
                 raise ValueError("The JSON was truncated. Use concise fields and fewer secondary pieces.")
-            obj = json.loads(content)
+            raw = content.strip()
+            fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw, re.I | re.S)
+            obj = json.loads(fenced[1] if fenced else raw)
+            if not isinstance(obj, dict):
+                raise ValueError("Return a JSON object.")
             check(obj)
             return obj
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             if attempt == 2:
-                raise GenerationError(f"Qwen's design failed validation after three attempts: {exc}") from exc
-            print(f"Requesting a correction from Qwen ({exc})", file=sys.stderr)
+                raise GenerationError(f"The design failed validation after three attempts: {exc}") from exc
+            print(f"Requesting a design correction ({exc})", file=sys.stderr)
             messages.extend([{"role": "assistant", "content": content[:30000]},
                              {"role": "user", "content": f"Fix this validation error and return the complete corrected JSON. {exc}"}])
 
@@ -118,7 +85,7 @@ def verify_assembly(scene):
 
 def fingerprint():
     digest = hashlib.sha256()
-    for name in ("brief.txt", "scene_prompt.txt", "review.txt", "repair.txt", "rig_prompt.txt", "assemblies.py", "validate.py", "generate.py"):
+    for name in ("brief.txt", "scene_prompt.txt", "review.txt", "repair.txt", "rig_prompt.txt", "assemblies.py", "validate.py", "generate.py", "providers.py"):
         digest.update((SCRIPTS / name).read_bytes())
     for path in (SCRIPTS / "references.json", SCRIPTS / "microscope.json", ASSETS / "motion.js", ASSETS / "geometry.js", ASSETS / "check.cjs"):
         digest.update(path.read_bytes())
@@ -206,8 +173,8 @@ def disassembly_lanes(candidate):
         used.add(tuple(v))
 
 
-def custom_scene(base, model, task, inspect):
-    candidate = design(base, model, "scene_prompt.txt", task, validate_container, 12000)
+def custom_scene(author, task, inspect):
+    candidate = design(author, "scene_prompt.txt", task, validate_container, 12000)
     for attempt in range(6):
         disassembly_lanes(candidate)
         try:
@@ -222,14 +189,14 @@ def custom_scene(base, model, task, inspect):
             issue = str(exc)
             if attempt == 5:
                 raise GenerationError("Custom scene could not pass its physical review: " + issue) from exc
-            print("Correcting the scene with Qwen: " + issue, file=sys.stderr)
+            print("Correcting the scene: " + issue, file=sys.stderr)
         request_data = json.dumps({"design": json.loads(task), "error": issue, "scene": candidate}, ensure_ascii=False)
         def test_edits(report):
             try:
                 apply_edits(candidate, report)
             except (KeyError, TypeError, IndexError) as exc:
                 raise ValueError("Invalid edit path: " + str(exc)) from exc
-        patch = design(base, model, "repair.txt", request_data, test_edits, 4800)
+        patch = design(author, "repair.txt", request_data, test_edits, 4800)
         candidate = apply_edits(candidate, patch)
 
 
@@ -238,7 +205,7 @@ def validate_container(value):
         raise ValueError("Return a complete scene with a parts list.")
 
 
-def review_assembly(base,model,prompt,reference,candidate):
+def review_assembly(author,prompt,reference,candidate):
     verify_assembly(candidate)
     evidence=json.dumps({"request":prompt,"reference":{k:v for k,v in reference.items() if k!="rig"},
                          "scene":candidate},ensure_ascii=False)
@@ -252,13 +219,13 @@ def review_assembly(base,model,prompt,reference,candidate):
         if len(report.get("summary","").strip())<15:
             raise ValueError("Explain the actual working mechanism.")
         validate_inventory(report.get("inventory"),expected)
-    report=design(base,model,"review.txt",evidence,check,6400)
+    report=design(author,"review.txt",evidence,check,6400)
     if not report["approved"]:raise ValueError("Physical review: "+report["issue"][:1400])
     candidate["summary"]=report["summary"]
     candidate["physicalInventory"]=report["inventory"]
 
 
-def reference_rig(base, model, subject, ref):
+def reference_rig(author, subject, ref):
     # Exact CAD/profile pieces and reference-derived joints remain authoritative.
     rig = copy.deepcopy(ref["rig"])
     specs = rig["parts"]
@@ -290,12 +257,12 @@ def reference_rig(base, model, subject, ref):
         scene["summary"] = ref.get("summary") or response["summary"]
         verify_assembly(scene)
         return scene
-    reply = design(base,model,"rig_prompt.txt",task,assemble,10000)
+    reply = design(author,"rig_prompt.txt",task,assemble,10000)
     return assemble(reply)
 
 
-def make_scene(prompt, base, model, reference):
-    brief = design(base, model, "brief.txt", prompt, validate_brief, 1200)
+def make_scene(prompt, author, reference):
+    brief = design(author, "brief.txt", prompt, validate_brief, 1200)
     if reference:
         brief["family"] = "custom"
     if brief["family"] == "custom":
@@ -303,19 +270,19 @@ def make_scene(prompt, base, model, reference):
             raise GenerationError("This subject needs a reference. Supply --reference with the geometry, operating facts, scope and source links for this object.")
         task = json.dumps({"request": prompt, "design": brief["design"], "finish": brief["finish"], "reference": reference}, ensure_ascii=False)
         def review_candidate(candidate):
-            review_assembly(base,model,prompt,reference,candidate)
+            review_assembly(author,prompt,reference,candidate)
         if "rig" in reference:
-            assembly = reference_rig(base,model,prompt,reference)
+            assembly = reference_rig(author,prompt,reference)
             review_candidate(assembly)
         else:
-            assembly = custom_scene(base, model, task, review_candidate)
+            assembly = custom_scene(author, task, review_candidate)
         assembly["title"] = brief["title"]
         assembly.update({k: reference[k] for k in ("sources", "scope")})
     else:
         assembly = build_assembly(brief["family"])
         assembly.update(json.loads((SCRIPTS / "references.json").read_text())[brief["family"]])
     assembly.update({k: brief[k] for k in ("finish", "family")})
-    assembly["model"] = model
+    assembly["model"] = author.model
     assembly["format"] = "asset3d.scene"
     assembly["version"] = 1
     assembly["view"] = {
@@ -343,27 +310,39 @@ def make_scene(prompt, base, model, reference):
 
 def runtime_text():
     schema = "const AssemblyToonSchema=" + (ASSETS/"toon-schema.json").read_text() + ";"
-    runtime = schema + "\n" + "\n".join((ASSETS / name).read_text() for name in ("vendor.js", "motion.js", "geometry.js", "dials.js", "toon.js", "leader.js", "viewer.js"))
+    runtime = schema + "\n" + "\n".join((ASSETS / name).read_text() for name in ("vendor.js", "motion.js", "geometry.js", "dials.js", "finishes.js", "toon.js", "leader.js", "viewer.js"))
     licenses = (ASSETS / "licenses.txt").read_text().replace("*/", "* /")
     return "/*\n" + licenses + "\n*/\n(function(){\n" + runtime + "\n})();"
 
 
-def render(scene, filename="viewer.html"):
+def render(scene, filename="viewer.html", scene_file=None, shared_runtime=False):
     template = (ASSETS / filename).read_text()
     data = json.dumps(scene, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
     data = data.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     replacements = {"@@TITLE@@": html.escape(scene["title"]), "@@SCENE@@": data}
+    replacements["@@SCENE_SOURCE@@"] = ' data-src="'+html.escape(parse.quote(scene_file,safe=''),quote=True)+'"' if scene_file else ""
+    if shared_runtime:
+        template=template.replace('<script id="asset3d-runtime">@@RUNTIME@@</script>','<script id="asset3d-runtime" src="asset3d.js"></script>')
     if filename == "viewer.html":
         replacements["@@RUNTIME@@"] = re.sub(r"</script", lambda _: "<\\/script", runtime_text(), flags=re.I)
         replacements["@@DEMO@@"] = (ASSETS / "demo.js").read_text()
-    return re.sub(r"@@(?:TITLE|RUNTIME|DEMO|SCENE)@@", lambda m: replacements[m.group()], template).encode()
+    return re.sub(r"@@(?:TITLE|RUNTIME|DEMO|SCENE|SCENE_SOURCE)@@", lambda m: replacements[m.group()], template).encode()
 
 
-def embed_kit(scene):
+def scene_bytes(scene):
+    return json.dumps(scene,ensure_ascii=False,indent=2,allow_nan=False).encode()
+
+
+def embed_kit(scene, stem="model", exports=None):
+    source=scene_bytes(scene)
+    binaries=exchange_files(source,cache_dir()) if exports is None else exports
+    name=stem+".scene"
     files = {
-        "asset3d.js": runtime_text().encode(), "scene.json": json.dumps(scene,ensure_ascii=False,indent=2,allow_nan=False).encode(),
-        "toon-style.json": json.dumps(scene["view"].get("style", factory_style()),indent=2).encode(),
-        "embed.html": render(scene,"embed.html"), "EMBEDDING.md": (ASSETS / "embedding.md").read_bytes()
+        name:source,"scene.json":source,**{stem+"."+ext:body for ext,body in binaries.items()},
+        "viewer.html":render(scene,scene_file=name,shared_runtime=True),
+        "asset3d.js":runtime_text().encode(),
+        "toon-style.json":json.dumps(scene["view"].get("style",factory_style()),indent=2).encode(),
+        "embed.html":render(scene,"embed.html",scene_file=name),"EMBEDDING.md":(ASSETS/"embedding.md").read_bytes()
     }
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer,"w") as archive:
@@ -401,17 +380,23 @@ def read_style(value):
     return dict(value)
 
 
-def default_style_path():
+def config_directory():
+    if os.environ.get("ASSET3D_CONFIG_DIR"):
+        return Path(os.environ["ASSET3D_CONFIG_DIR"]).expanduser()
     root = Path.home()/"Library"/"Application Support" if sys.platform=="darwin" else Path(os.environ.get("XDG_CONFIG_HOME",Path.home()/".config"))
-    return root/"asset3d"/"toon.json"
+    return root/"asset3d"
 
 
-def save_style(path, preset):
+def default_style_path():
+    return config_directory()/"toon.json"
+
+
+def save_json(path, value):
     path.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent,mode="w",delete=False) as f:
         temp=Path(f.name)
         try:
-            json.dump(preset,f,indent=2,allow_nan=False)
+            json.dump(value,f,indent=2,allow_nan=False)
             f.flush()
             os.fsync(f.fileno())
             os.replace(temp,path)
@@ -427,13 +412,31 @@ def run():
     parser.add_argument("--html-only", action="store_true", help="Create only the standalone HTML viewer")
     parser.add_argument("--style", type=Path, help="Apply an exported toon preset to this model")
     parser.add_argument("--set-default-style", type=Path, metavar="PRESET", help="Save a toon preset for future generations")
-    parser.add_argument("--scene", type=Path, help="Repackage a previously exported scene.json with the current viewer")
+    parser.add_argument("--scene", type=Path, help="Repackage an exported .scene or legacy scene.json with the current viewer")
+    parser.add_argument("--provider", choices=PROVIDERS, help="Authoring provider for this run. A fresh install uses the active agent.")
+    parser.add_argument("--model", help="Model ID for the selected provider")
+    parser.add_argument("--base-url", help="API base URL for the selected provider")
+    parser.add_argument("--set-default-provider", choices=PROVIDERS, help="Save a personal provider preference outside the skill")
     args = parser.parse_args()
+    if args.set_default_provider:
+        if any((args.subject, args.scene, args.reference, args.out, args.style, args.html_only, args.set_default_style, args.provider)):
+            parser.error("--set-default-provider accepts only --model and --base-url")
+        profile = {"provider": args.set_default_provider}
+        if args.model:
+            profile["model"] = args.model
+        if args.base_url:
+            if args.set_default_provider == "host":
+                parser.error("The host model comes from the active agent.")
+            profile["base_url"] = endpoint_url(args.base_url, args.set_default_provider)
+        path = config_directory() / "provider.json"
+        save_json(path, profile)
+        print(path)
+        return
     if args.set_default_style:
-        if args.subject or args.style or args.scene or args.reference or args.out or args.html_only:
+        if any((args.subject, args.style, args.scene, args.reference, args.out, args.html_only, args.provider, args.model, args.base_url)):
             parser.error("--set-default-style takes a preset as a standalone command")
         preset=read_style(json.loads(args.set_default_style.read_text()))
-        save_style(default_style_path(),preset)
+        save_json(default_style_path(),preset)
         print(default_style_path())
         return
     if args.scene and (args.subject or args.reference) or not args.scene and not args.subject:
@@ -470,15 +473,16 @@ def generate_subject(args):
     prompt = unicodedata.normalize("NFC", " ".join(args.subject.split()))
     if not 1 <= len(prompt) <= 3000:
         raise GenerationError("Supply an object description of 1–3000 characters.")
-    base = endpoint()
-    model = model_id(base)
-    request_key = hashlib.sha256(json.dumps([model, base, prompt, fingerprint()]).encode()).hexdigest()
+    profile = config_directory() / "provider.json"
+    settings = json.loads(profile.read_text(encoding="utf-8")) if profile.is_file() else {}
+    author = choose_author(args.provider, args.model, args.base_url, settings, cache_dir())
+    request_key = hashlib.sha256(json.dumps([author.provider, author.model, author.base, prompt, fingerprint()]).encode()).hexdigest()
     default = cache_dir() / (request_key + ".json")
     ref_key = hashlib.sha256(json.dumps([request_key,reference],sort_keys=True).encode()).hexdigest()
     saved = cache_dir() / (ref_key + ".json") if reference else default
     if not saved.exists():
-        print("Designing with " + model, file=sys.stderr)
-        scene = make_scene(prompt, base, model, reference)
+        print(f"Designing with {author.provider} ({author.model})", file=sys.stderr)
+        scene = make_scene(prompt, author, reference)
         publish_new(saved, json.dumps(scene, allow_nan=False).encode())
     scene = json.loads(saved.read_text())
     verify_assembly(scene)
@@ -488,21 +492,43 @@ def generate_subject(args):
 
 
 def deliver(scene,args):
-    content = render(scene)
-    slug = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", scene["title"]).encode("ascii", "ignore").decode().lower()).strip("-")[:80] or "assembly"
-    path = args.out or Path("outputs") / (slug + ".html")
-    if path.suffix.lower() != ".html":
-        raise GenerationError("The output path must end in .html.")
-    path = install_file(path,content,exact=bool(args.out))
-    print(path.resolve())
-    if not args.html_only:
-        kit = install_file(path.with_name(path.stem+"-embed.zip"),embed_kit(scene))
-        print(kit.resolve())
+    slug = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD",scene["title"]).encode("ascii","ignore").decode().lower()).strip("-")[:80] or "assembly"
+    requested=args.out or Path("outputs")/(slug+".html")
+    if requested.suffix.lower()!=".html":raise GenerationError("The output path must end in .html.")
+    if args.html_only:
+        print(install_file(requested,render(scene),exact=bool(args.out)).resolve())
+        return
+    source=scene_bytes(scene)
+    exports=exchange_files(source,cache_dir())
+    lock_id=hashlib.sha256(os.fsencode(requested.parent.resolve())).hexdigest()
+    with file_lock(cache_dir()/"publication"/(lock_id+".lock")):
+        path=requested
+        for attempt in range(2):
+            sidecar=path.with_suffix(".scene")
+            pack=path.with_name(path.stem+"-embed.zip")
+            files={sidecar:source,pack:embed_kit(scene,path.stem,exports),path:render(scene,scene_file=sidecar.name)}
+            conflicts=[p for p,body in files.items() if p.exists() and p.read_bytes()!=body]
+            if not conflicts:break
+            if args.out or attempt:raise GenerationError(f"A different file exists at {conflicts[0]}. Choose another output name.")
+            suffix=hashlib.sha256(b"".join(hashlib.sha256(x).digest() for x in files.values())).hexdigest()[:10]
+            path=requested.with_name(requested.stem+"-"+suffix+".html")
+        created=[]
+        try:
+            for dest,body in files.items():
+                if publish_new(dest,body):created.append(dest)
+                elif dest.read_bytes()!=body:raise GenerationError(f"Output changed at {dest}.")
+        except BaseException:
+            for dest in created:dest.unlink(missing_ok=True)
+            raise
+    for dest in (path,sidecar,pack):print(dest.resolve())
 
 
 
 if __name__ == "__main__":
     try:
         run()
+    except HostReplyNeeded as exc:
+        print("asset3d: " + str(exc), file=sys.stderr)
+        sys.exit(3)
     except (GenerationError, OSError, ValueError, KeyError) as exc:
         sys.exit("asset3d: " + str(exc))

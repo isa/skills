@@ -152,12 +152,9 @@ const Asset3D = (() => {
     const vp=new T.Vector2(1,1),rig=AssemblyMotion.rig(s),drawRoot=new T.Group();
     scene.add(drawRoot);
     const paintMaterials=[],clickables=[],pieceUpdates=[];
-    const metalProps={steel:[.79,.39],silver:[.83,.37],copper:[.72,.41],brass:[.73,.47],graphite:[.53,.40],enamel:[.26,.31],cream:[.025,.27],wood:[0,.49],rubber:[0,.81],glass:[.05,.16],water:[0,.20],coffee:[0,.25]};
-    function paint(key,tint,finish,pattern) {
-      const opacity=key==='glass'?.23:key==='water'?.76:1;
-      const [baseMetal,baseRough]=metalProps[key]||[.06,.53];
-      const metalness=finish.metalness??baseMetal,roughness=finish.roughness??baseRough;
-      const mat=new T.MeshStandardMaterial({color:tint||colors[key],metalness,roughness,side:T.DoubleSide,transparent:opacity<1,opacity,depthWrite:opacity===1});
+    function paint(finish) {
+      const {color,metalness,roughness,opacity,pattern}=finish;
+      const mat=new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide,transparent:opacity<1,opacity,depthWrite:opacity===1});
       mat.forceSinglePass=true;
       toon.attach(mat,pattern);
       return mat;
@@ -183,11 +180,10 @@ const Asset3D = (() => {
         const g=AssemblyGeometry.geometry(p);g.computeBoundingBox();
         const local=new T.Group();group.add(local);
         const update=AssemblyMotion.actuator(local,p,s.instruments,s.drives);if(update)pieceUpdates.push(update);
-        const finish=s.finishes?.[p.finish??p.mat]??{};
-        const pattern=finish.pattern??(p.mat==='wood'?'wood':'plain');
+        const finish=AssemblyFinish.resolve(s,p),pattern=finish.pattern;
         const finishKey=[p.mat,p.finish,p.color].join('|');
         if(!palette.has(finishKey)) {
-          const mat=paint(p.mat,p.color,finish,pattern);
+          const mat=paint(finish);
           const ghost=mat.clone();
           toon.attach(ghost,pattern);
           ghost.transparent=true;ghost.depthWrite=false;ghost.opacity=.12;ghost.clippingPlanes=[ghostPlane];
@@ -528,6 +524,20 @@ const Asset3D = (() => {
     raf=requestAnimationFrame(now=>{draw(now);emit('ready',getState());});
     return controller;
   }
-  return Object.freeze({version:1,mount,attachMarker:AssemblyMarker.attach,attachLeader:AssemblyMarker.attach,drawDial:AssemblyDial.draw,defaultStyle:AssemblyToon.defaults,styleControls:AssemblyToon.controls});
+  async function loadScene(element){
+    const src=element.dataset.src;
+    if(src&&/^https?:$/.test(location.protocol)){
+      let response;
+      try{response=await fetch(new URL(src,document.baseURI));}catch{/* An offline copy can use its snapshot. */}
+      if(response?.ok){
+        const data=await response.json();
+        if(data.format!=='asset3d.scene'||data.version!==1)throw Error('Unsupported scene in '+src);
+        return data;
+      }
+      if(response&&response.status!==404&&response.status!==410)throw Error('Could not load '+src+' (HTTP '+response.status+')');
+    }
+    return JSON.parse(element.textContent);
+  }
+  return Object.freeze({version:1,mount,loadScene,attachMarker:AssemblyMarker.attach,attachLeader:AssemblyMarker.attach,drawDial:AssemblyDial.draw,defaultStyle:AssemblyToon.defaults,styleControls:AssemblyToon.controls});
 })();
 globalThis.Asset3D=Asset3D;

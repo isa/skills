@@ -1,5 +1,8 @@
-function mountAssemblyViewer(){
-  const $=id=>document.getElementById(id),s=JSON.parse($('scene-data').textContent);
+async function mountAssemblyViewer(){
+  const $=id=>document.getElementById(id);
+  let s;
+  try{s=await Asset3D.loadScene($('scene-data'));}catch(error){$('problem').hidden=false;$('problem').textContent=error.message;return;}
+  $('title').textContent=s.title;document.title=s.title+' · Assembly atlas';
   $('summary').textContent=s.summary;$('count').textContent=s.parts.length+' components';$('scope').textContent=s.scope;
   for(const src of s.sources||[]){
     const li=document.createElement('li'),a=document.createElement('a');a.href=src.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=src.title;li.append(a);$('sources').append(li);
