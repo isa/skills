@@ -50,8 +50,8 @@ For the sidecar and offline snapshot behavior used by the supplied viewers, `Ass
 
 | Call | Behavior |
 | --- | --- |
-| `setState({explode, cutThrough})` | Each takes a continuous number from 0 to 1. |
-| `setState({playing, speed, cycle})` | Pause, resume, or set playback to 0.25–4×. Seek in operating cycles. At 1× one cycle lasts `scene.period` seconds. |
+| `setState({explode, cutThrough})` | Each takes a continuous number from 0 to 1. A positive `explode` opens a planned inspection from operating phase zero. Closing the inspection restores the saved operating position. |
+| `setState({playing, speed, cycle})` | Pause, resume, or set playback to 0.25–4×. Seek in operating cycles. At 1× one cycle lasts `scene.period` seconds. During a planned inspection these settings control playback on reassembly. |
 | `setState({navigation})` | Use `'orbit'` or `'pan'` for a primary drag or one-finger gesture. Option/Alt-drag or a right drag pans. Space-drag also pans while the canvas has focus. Scroll or pinch to zoom. |
 | `setState({labels})` | Toggle picking and inspection. During selection other parts and their feature edges fade. Clearing selection or switching labels off restores their finishes and the current section. |
 | `setState({emphasizeSelection})` | Set to false for material editing. Picking, the bullseye and part text stay available while all finishes render at their normal opacity. Set to true to resume inspection. |
@@ -61,7 +61,7 @@ For the sidecar and offline snapshot behavior used by the supplied viewers, `Ass
 | `setLighting({exposure, environment, key, fill, sky})` | Adjust studio lighting with nonnegative scalar values. Directional lighting stays fixed when the camera moves in for inspection. |
 | `frameRegion({direction, part, at, radius})` | Fit the whole assembly from a direction or inspect a local landmark and radius with the surrounding parts in view. |
 | `getReadings()` | Read instrument IDs with their live numerical values, formatted readings and units. |
-| `getState()` | Read active settings, selected ID, focus, cycle and zero-based phase. |
+| `getState()` | Read active settings, selected ID, focus, displayed `cycle` and zero-based `phase`. While `inspectionHeld` is true, `resumeCycle` gives the saved position and `playing` reports whether playback will resume on reassembly. |
 | `getStyle()` / `setStyle(preset)` | Read or apply the complete versioned toon preset. Each mount owns its uniforms. |
 | `reset()` / `destroy()` | Restore the assembly view, or release rendering resources and listeners. |
 | `on(event, handler)` | Subscribe to one viewer and receive an unsubscribe function. |
@@ -82,7 +82,11 @@ Version 1 uses a right-handed, Y-up frame with the front facing +Z. The root rec
 
 Reviewed custom scenes include `physicalInventory`. Its inclusive per-part piece ranges record the identified physical feature or material.
 
-Each part has a stable `id`, a `name`, a `why` label, a shell flag, a local rest origin `at`, optional rest rotations in degrees, and local geometric `pieces`. A parent transmits operating motion. A part's `explode` vector is in world axes and affects only the inspection display. Instruments include an ordered scale and phase/value samples. The pointer, enlarged scale and text reading share one value. Runtime inspection settings leave the input scene data intact.
+Each part has a stable `id`, a `name`, a `why` label, a shell flag, a local rest origin `at`, optional rest rotations in degrees, and local geometric `pieces`. A parent transmits operating motion. Instruments include an ordered scale and phase/value samples. The pointer, enlarged scale and text reading share one value. Runtime inspection settings leave the input scene data intact.
+
+The exploded layout in `scene.view.explosion` has `version: 1`, a `clearance` in assembly units and a `parts` map keyed by physical part ID. Each entry gives a world-axis `offset`, a `mode`, and normalized `start` and `end` positions on the slider. A `slide` moves a full-size part along a straight line. An optional world-axis `via` displacement specifies a withdrawal waypoint at the midpoint of the part's window. Each part follows its own route, including parts with operating parents. Earlier scenes use each part's `explode` vector and can continue their operating cycle while open.
+
+During a `reveal`, the viewer displays **Inspection reveal**. The part fades at its assembled position over the first 40% of its window, moves while fully hidden through 60%, and fades back at its destination. The live viewer applies visibility to the surface, dial artwork, edges, shadow and selection marker. The GLB, FBX and Blender clips represent the fade by scaling only that part's own geometry. The part has zero scale throughout its transfer and its mounted children follow their own schedules. The exchange timeline places transition boundaries on whole frames for FBX. For irregularly spaced windows it rounds boundary timing while preserving the order and every physical stop.
 
 The standalone HTML also contains the independent runtime under the script ID `asset3d-runtime` and the JSON under `scene-data`. The pack also provides those resources as independent files.
 

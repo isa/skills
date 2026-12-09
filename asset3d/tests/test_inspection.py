@@ -42,6 +42,55 @@ def measurements(scene):
 
 
 class InspectionTests(unittest.TestCase):
+    def test_exploded_gate_catches_between_frame_crossing_and_hidden_silhouettes(self):
+        s=fixture()
+        a,b=s["parts"]
+        a.update(at=[-5,0,0],explode=[10,0,0])
+        b.update(at=[.43,0,0],explode=[0,0,0])
+        a["pieces"][0]["size"]=b["pieces"][0]["size"]=[.015,.8,.6]
+        s["view"]={"cameraDirection":[0,0,1]}
+        measure=["node",str(ROOT/"scripts/measure.cjs")]
+        def run(option):
+            cmd=subprocess.run(measure+[option],input=json.dumps(s),capture_output=True,text=True)
+            return json.loads(cmd.stdout)
+        final,travel=run("--check-explosion")
+        self.assertTrue(final["pass"])
+        self.assertFalse(travel["pass"])
+        start,end=travel["failures"][0]["slider"]
+        self.assertLess(start,.543)
+        self.assertGreater(end,.543)
+        self.assertLess(end-start,.01)
+        a["explode"]=[5.43,0,5]
+        final,_=run("--check-explosion")
+        self.assertGreater(final["minimumGap"],final["clearance"])
+        self.assertFalse(final["pass"])
+        self.assertLess(final["minimumPixels"],4)
+        s["view"]["explosion"]=run("--fit-explosion")
+        self.assertTrue(all(row["pass"] for row in run("--check-explosion")))
+
+    def test_exploded_gate_checks_both_legs_of_withdrawal_and_containment(self):
+        s=fixture()
+        s["view"]={"cameraDirection":[0,0,1]}
+        a,b=s["parts"]
+        a["at"]=[-3,0,0]
+        b["at"]=[0,0,0]
+        movements={"housing":{"offset":[3,4,0],"via":[3,0,0],"mode":"slide","start":.2,"end":.8},
+                   "spindle":{"offset":[0,0,0],"mode":"slide","start":0,"end":1}}
+        s["view"]["explosion"]={"parts":movements,"version":1,"clearance":.1}
+        def check():
+            result=subprocess.run(["node",str(ROOT/"scripts/measure.cjs"),"--check-explosion"],
+                                   input=json.dumps(s),capture_output=True,text=True)
+            return json.loads(result.stdout)
+        final,route=check()
+        self.assertTrue(final["pass"])
+        self.assertFalse(route["pass"])
+        movements["housing"]["via"]=[0,4,0]
+        self.assertTrue(all(row["pass"] for row in check()))
+        movements["housing"].update(offset=[3,0,0],mode="reveal")
+        del movements["housing"]["via"]
+        a["pieces"][0]["size"]=[.1,.1,.1]
+        self.assertFalse(check()[0]["pass"])
+
     def test_inventory_bounds_use_actual_vertices_in_the_assembled_frame(self):
         model=fixture()
         parent,child=model["parts"]

@@ -248,7 +248,6 @@ def review_assembly(author,prompt,reference,candidate):
         def decision(reply):
             if type(reply.get("approved")) is not bool:raise ValueError("Give an approval decision")
             if reply["approved"] and len(reply.get("summary","").strip())<15:raise ValueError("Explain the working mechanism")
-            if reply["approved"] and len(reply["summary"].split())>55:raise ValueError("Explain the public demonstration in at most 55 words")
             if not reply["approved"] and not reply.get("issue"):raise ValueError("Name the physical assembly defect")
         audit,_=author_geometry.ask(author,"physical-assembly-review",
             "Review the assembly as a system using its checked piece-by-piece inventory, actual frames and constraints, and the cited facts. "
@@ -257,6 +256,10 @@ def review_assembly(author,prompt,reference,candidate):
             "and the visible result. Distinguish transmitted power from motion imposed independently by another contact or experimental condition. "
             "Use ordinary part names, physical units and the source's proposed summary. Leave internal rates, part IDs and inspection results in the technical record.",
             {"request":prompt,"source":facts,"scene":overview,"inventory":physical},800,check=decision)
+        # The source plan already contains the authored introduction. Retain its physical
+        # explanation when the inventory reviewer returns a long technical assessment.
+        if audit["approved"] and len(audit["summary"].split())>55 and reference.get("summary"):
+            audit={**audit,"summary":reference["summary"]}
         return {**audit,"inventory":physical}
     if sum(expected.values())>120:
         report=review_parts()
@@ -375,7 +378,7 @@ def make_scene(prompt, author, reference, reference_dir=None):
 
 def runtime_text():
     schema = "const AssemblyToonSchema=" + (ASSETS/"toon-schema.json").read_text() + ";"
-    runtime = schema + "\n" + "\n".join((ASSETS / name).read_text() for name in ("vendor.js", "motion.js", "geometry.js", "dials.js", "finishes.js", "toon.js", "leader.js", "viewer.js"))
+    runtime = schema + "\n" + "\n".join((ASSETS / name).read_text() for name in ("vendor.js", "motion.js", "explosion.js", "geometry.js", "dials.js", "finishes.js", "toon.js", "leader.js", "viewer.js"))
     licenses = (ASSETS / "licenses.txt").read_text().replace("*/", "* /")
     return "/*\n" + licenses + "\n*/\n(function(){\n" + runtime + "\n})();"
 

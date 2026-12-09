@@ -5,7 +5,11 @@ async function exportAssemblyGLB(s){
   root.name=s.title;
   root.userData={asset3d_source:JSON.stringify(s),asset3d_format:s.format,asset3d_period:s.period};
   scene.add(root);
-  const parts=new Map(),motions=[],materials=new Map(),patterns=new Map();
+  const parts=new Map(),motions=[],materials=new Map(),patterns=new Map(),revealGates=new Map();
+  const stepsByPart=new Map(s.parts.map(p=>[p.id,AssemblyExplosion.entry(s,p)]));
+  const explodedTime=AssemblyExplosion.exchangeTimeline([...stepsByPart.values()]);
+  const explodedDuration=explodedTime.frameCount/60;
+  if(s.view?.explosion)root.userData.asset3d_explosion_frames=explodedTime.frameCount;
   const inventory=new Map((s.physicalInventory||[]).map(p=>[p.id,p.groups]));
 
   function patternTexture(finish){
@@ -75,6 +79,13 @@ async function exportAssemblyGLB(s){
     frame.userData={asset3d_id:p.id,asset3d_label:p.name,asset3d_why:p.why,asset3d_shell:p.shell,
       asset3d_explode:JSON.stringify(p.explode)};
     const partGate=attachMotion(frame,p);if(partGate)frame.add(partGate);
+    let surfaces=partGate||frame;
+    const step=stepsByPart.get(p.id);
+    if(s.view?.explosion)frame.userData.asset3d_inspection=JSON.stringify(step);
+    if(step.mode==='reveal'){
+      const gate=new T.Group();gate.name=p.id+' inspection visibility';gate.userData.asset3d_reveal=p.id;
+      surfaces.add(gate);surfaces=gate;revealGates.set(p.id,gate);
+    }
     parts.set(p.id,frame);
     p.pieces.forEach((piece,i)=>{
       const geom=AssemblyGeometry.geometry(piece),finish=AssemblyFinish.resolve(s,piece);
@@ -83,7 +94,7 @@ async function exportAssemblyGLB(s){
       mesh.name=p.id+'_'+String(i+1).padStart(3,'0')+'_'+piece.shape;
       const group=inventory.get(p.id)?.find(g=>i>=g.first&&i<=g.last);
       mesh.userData={asset3d_part:p.id,asset3d_piece:i,asset3d_shape:piece.shape,asset3d_feature:group?.basis||p.name};
-      const gate=attachMotion(mesh,piece),parent=partGate||frame;
+      const gate=attachMotion(mesh,piece),parent=surfaces;
       if(gate){parent.add(gate);gate.add(mesh);}else parent.add(mesh);
     });
   }
@@ -155,13 +166,23 @@ async function exportAssemblyGLB(s){
   }
   root.updateMatrixWorld(true);
   const spread=[];
-  const offsetByPart=new Map(s.parts.map(p=>[p.id,new T.Vector3(...p.explode)]));
   for(const p of s.parts){
-    const part=parts.get(p.id),at=part.position.toArray();
-    const end=part.getWorldPosition(new T.Vector3()).add(offsetByPart.get(p.id));
-    if(p.parent)end.sub(offsetByPart.get(p.parent));
-    part.parent.worldToLocal(end);
-    spread.push(new X.VectorKeyframeTrack(part.uuid+'.position',[0,1],[...at,...end.toArray()]));
+    const part=parts.get(p.id),step=stepsByPart.get(p.id),parentStep=stepsByPart.get(p.parent);
+    const start=part.getWorldPosition(new T.Vector3());
+    const seconds=explodedTime.frames.map(f=>f/60),values=[];
+    // Each frame keeps its original operating parent. Subtract its parent's own
+    // scheduled world displacement so virtual extraction never moves another part.
+    for(const u of explodedTime.stops){
+      const world=start.clone().add(new T.Vector3(...AssemblyExplosion.displacement(step,u)));
+      if(parentStep)world.sub(new T.Vector3(...AssemblyExplosion.displacement(parentStep,u)));
+      values.push(...part.parent.worldToLocal(world).toArray());
+    }
+    spread.push(new X.VectorKeyframeTrack(part.uuid+'.position',seconds,values));
+    const gate=revealGates.get(p.id);
+    if(gate){
+      const scales=explodedTime.stops.flatMap(u=>{const a=AssemblyExplosion.visibility(step,u);return [a,a,a];});
+      spread.push(new X.VectorKeyframeTrack(gate.uuid+'.scale',seconds,scales));
+    }
   }
   // NLA and FBX mixers may zero an unkeyed translation or scale when switching
   // actions. Explicit rest keys keep both clips independently playable.
@@ -174,8 +195,8 @@ async function exportAssemblyGLB(s){
     const value=restByTrack.get(track.name);
     return new track.constructor(track.name,[0,end],[...value,...value],track.getInterpolation());
   }
-  for(const track of tracks)if(!explodedNames.has(track.name))spread.push(constant(track,1));
+  for(const track of tracks)if(!explodedNames.has(track.name))spread.push(constant(track,explodedDuration));
   for(const track of spread)if(!operatingNames.has(track.name))tracks.push(constant(track,duration));
-  const animations=[new X.AnimationClip('Operating cycle',duration,tracks),new X.AnimationClip('Exploded view',1,spread)];
+  const animations=[new X.AnimationClip('Operating cycle',duration,tracks),new X.AnimationClip('Exploded view',explodedDuration,spread)];
   return new X.GLTFExporter().parseAsync(scene,{binary:true,onlyVisible:false,trs:true,animations});
 }

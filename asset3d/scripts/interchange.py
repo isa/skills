@@ -58,7 +58,7 @@ def exchange_files(source,cache):
     blender=blender_program()
     version=run([blender,'--version'],30).splitlines()[0]
     h=hashlib.sha256(source+version.encode())
-    for folder,names in [(ASSETS,('vendor.js','geometry.js','motion.js','dials.js','finishes.js','export-vendor.js','export-scene.js')),
+    for folder,names in [(ASSETS,('vendor.js','geometry.js','motion.js','explosion.js','dials.js','finishes.js','export-vendor.js','export-scene.js')),
                          (SCRIPTS,('browser.mjs','write-glb.mjs','blender-export.py','sample-exchange.cjs','check-exchange.py','interchange.py','fbx_paths.py'))]:
         for name in names:h.update((folder/name).read_bytes())
     root=cache/'interchange';key=h.hexdigest()

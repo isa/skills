@@ -7,8 +7,9 @@ const G = require('../assets/geometry.js');
 const {MeshBVH} = require('./mesh-distance.cjs');
 const triangleIslands = require('./mesh-islands.cjs');
 const sectionSpan = require('./section-span.cjs');
+const explosionInspection = require('./explosion-inspection.cjs');
 
-function measure(scene, plan, {kinematicsOnly=false,partial=false,component=false,inventoryBounds=false}={}) {
+function measure(scene, plan, {kinematicsOnly=false,partial=false,component=false,inventoryBounds=false,explosionOnly=false,fitExplosion=false}={}) {
   const rig = M.rig(scene), parts = new Map(scene.parts.map(p => [p.id, p]));
   const pieces = new Map(), updates = [];
   function part(id) {
@@ -290,6 +291,16 @@ function measure(scene, plan, {kinematicsOnly=false,partial=false,component=fals
     return {id:c.id,kind:c.kind,pass:!failed,range:c.range,min:Math.min(...samples.map(s=>s.value)),max:Math.max(...samples.map(s=>s.value)),...(failed?{firstFailure:failed}:{})};
   }
   function checked(id,kind,fn){try{return fn();}catch(e){return {id,kind,pass:false,error:e.message};}}
+  function explosionEvidence(fit=false){
+    const groups=Array.from(parts.keys(),id=>[id,selected({part:id})]);
+    tick(0);
+    const data=explosionInspection.measureParts(scene,groups);
+    if(fit)return explosionInspection.fit(data);
+    const original={version:1,clearance:data.diagonal*.015,parts:Object.fromEntries(
+      scene.parts.map(p=>[p.id,{offset:p.explode,mode:'slide',start:0,end:1}]))};
+    return explosionInspection.inspect(data,scene.view?.explosion||original);
+  }
+  if(fitExplosion || explosionOnly)return explosionEvidence(fitExplosion);
   if(inventoryBounds){
     const groups=Array.from(parts.keys(),id=>[id,selected({part:id})]);
     tick(0);
@@ -315,14 +326,17 @@ function measure(scene, plan, {kinematicsOnly=false,partial=false,component=fals
     ...(component?[]:[checked('operating-response','motion',changingResponse)]),
     checked('dial-surface','coplanar-artwork',dialSurfaces),
     ...plan.tests.map(c=>checked(c.id,c.kind,()=>run(c))),
+    ...(!component && scene.format==='asset3d.scene' && scene.view ? explosionEvidence() : []),
   ];
 }
 module.exports=measure;
 if(require.main===module){
   const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
-  const args=process.argv.slice(2).filter(a=>a!=='--component'&&a!=='--world-bounds');
+  const flags=new Set(process.argv.slice(2).filter(a=>a.startsWith('--')));
+  const args=process.argv.slice(2).filter(a=>!flags.has(a));
   const scene=read(args[0]||0),plan=args[1]?read(args[1]):scene.inspection;
-  const report=measure(scene,plan,{component:process.argv.includes('--component'),inventoryBounds:process.argv.includes('--world-bounds')});
+  const report=measure(scene,plan,{component:flags.has('--component'),inventoryBounds:flags.has('--world-bounds'),
+    explosionOnly:flags.has('--check-explosion'),fitExplosion:flags.has('--fit-explosion')});
   process.stdout.write(JSON.stringify(report,null,2)+'\n');
   if(Array.isArray(report)&&report.some(r=>!r.pass))process.exitCode=1;
 }

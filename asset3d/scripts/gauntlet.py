@@ -141,6 +141,20 @@ def measure(scene_file):
     return json.loads(result.stdout)
 
 
+def prepare_explosion(scene, force=False):
+    view=scene["view"]
+    fingerprint=digest([view.get("cameraDirection"),{k:scene.get(k) for k in
+        ("parts","tracks","instruments","drives","period","playback")}])
+    existing=view.get("explosion")
+    if existing and not force and existing.get("geometryFingerprint",fingerprint)==fingerprint:
+        return
+    result=subprocess.run(["node",str(SCRIPTS/"measure.cjs"),"--fit-explosion"],
+                          input=json.dumps(scene),text=True,capture_output=True,timeout=120)
+    if result.returncode:
+        raise ValueError("Could not fit the exploded inspection drawing. "+result.stderr[-1200:])
+    view["explosion"]={**json.loads(result.stdout),"geometryFingerprint":fingerprint}
+
+
 def visuals(author, folder, scene_file, runtime):
     if not (folder/'views.json').is_file():
         page=folder/'runtime.js'
@@ -196,12 +210,13 @@ def review(scene, author, runtime, design, apply_edits, verify, physical_review=
     scene=deepcopy(scene)
     previous=scene.pop('inspectionReview',None)
     rules=hashlib.sha256(runtime.encode())
-    for filename in ('gauntlet.py','inspection.py','measure.cjs','mesh-distance.cjs','mesh-islands.cjs','section-span.cjs','review-views.mjs','visual_prompt.txt'):
+    for filename in ('gauntlet.py','inspection.py','measure.cjs','mesh-distance.cjs','mesh-islands.cjs','section-span.cjs','explosion-inspection.cjs','review-views.mjs','visual_prompt.txt'):
         rules.update((SCRIPTS/filename).read_bytes())
     plan=scene['inspection']
     validate_plan(plan,scene['sources'],scene.get('playback','loop'))
     seen=set();escalated=False
     for attempt in range(5):
+        prepare_explosion(scene)
         witness=digest([rules.hexdigest(),scene])
         folder=author.work/'inspection'/witness
         folder.mkdir(parents=True,exist_ok=True)
@@ -238,6 +253,10 @@ def review(scene, author, runtime, design, apply_edits, verify, physical_review=
                     failures.append({'renderEvidence':str(capture_error)})
         findings=json.dumps(failures,ensure_ascii=False)
         print('Review requires revision. '+findings[:800]+'  '+str(folder),file=sys.stderr)
+        if any(row.get("id") in ("exploded-positions","exploded-travel") for row in failures) and not repeated:
+            prepare_explosion(scene,force=True)
+            previous=None
+            continue
         if attempt==4 or (escalated and repeated):
             raise ValueError('A corrected draft still fails independent review. Unresolved findings: '+findings[:1500]+'  '+str(folder))
         if scene.get('authorship',{}).get('mode')=='model-programs':

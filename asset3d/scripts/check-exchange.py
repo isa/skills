@@ -36,6 +36,11 @@ def inspect(ext):
         if ob['asset3d_label']!=spec['name'] or ob['asset3d_why']!=spec['why'] or json.loads(ob['asset3d_explode'])!=spec['explode']:
             raise ValueError(ext+' lost inspection attributes for '+key)
         if ob.parent.get('asset3d_id')!=spec.get('parent'):raise ValueError(ext+' changed the parent of '+key)
+    plan=source.get('view',{}).get('explosion',{}).get('parts',{})
+    gates={ob['asset3d_reveal']:ob for ob in scene.objects if 'asset3d_reveal' in ob}
+    if set(gates)!={pid for pid,step in plan.items() if step['mode']=='reveal'}:raise ValueError(ext+' lost inspection visibility gates')
+    for pid,step in plan.items():
+        if json.loads(parts[pid].get('asset3d_inspection','null'))!=step:raise ValueError(ext+' lost the inspection transition for '+pid)
     meshes={o['asset3d_part']+':'+str(o['asset3d_piece']):o for o in scene.objects if 'asset3d_piece' in o}
     if set(meshes)!=set(expected['meshes']):raise ValueError(ext+' lost mesh identities')
     for key,ob in meshes.items():
@@ -55,6 +60,17 @@ def inspect(ext):
             clip=pose['clip']
             if ext=='glb':activate(clip)
         scene.frame_set(pose['frame']+(ranges[clip][0] if ranges else 0))
+        for pid,position in pose.get('origins',{}).items():
+            if (parts[pid].matrix_world.translation-Vector(position)).length>.003+.0001*max(map(abs,position)):
+                raise ValueError(f'{ext} / {clip} / frame {pose["frame"]} / {pid}: physical origin moved')
+        for pid,axes in pose.get('basis',{}).items():
+            linear=parts[pid].matrix_world.to_3x3()
+            for index,axis in enumerate(axes):
+                if (linear.col[index]-Vector(axis)).length>.001+.0001*Vector(axis).length:
+                    raise ValueError(f'{ext} / {clip} / frame {pose["frame"]} / {pid}: physical axes changed')
+        for pid,alpha in pose.get('scaleGates',{}).items():
+            if max(abs(float(v)-alpha) for v in gates[pid].scale)>.002:
+                raise ValueError(f'{ext} / {clip} / frame {pose["frame"]} / {pid}: inspection visibility differs')
         for key,target in pose['bounds'].items():
             ob=meshes[key]
             pts=[ob.matrix_world@Vector(pt) for pt in ob.bound_box]

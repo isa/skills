@@ -15,7 +15,7 @@ const angle=Math.atan2(heading[0],heading[2]), side=(a,y)=>[Math.sin(angle+a),y,
 const built=[
   ['assembled',heading,0,0,0],['reverse',side(Math.PI+.25,.23),0,0,0],['end',side(Math.PI/2,.16),0,0,0],
   ['phase-a',heading,plan.phases[0],0,0],['phase-b',heading,plan.phases[1],0,0],
-  ['section',heading,plan.phases[1],.72,0],['exploded',heading,0,0,.85],
+  ['section',heading,plan.phases[1],.72,0],['exploded-mid',heading,0,0,.5],['exploded',heading,0,0,1],
 ];
 const shots=built.map(([id,direction,cycle,cutThrough,explode])=>({id,direction,cycle,cutThrough,explode}));
 for(const d of plan.details||[])shots.push({...d,direction:d.direction||heading,cycle:d.phase||0,cutThrough:d.cut||0,explode:0});

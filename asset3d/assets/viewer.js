@@ -54,7 +54,7 @@ const Asset3D = (() => {
     let dirty=true,lastTime,lastExplosion;
     function partTag(index){
       return new T.ShaderMaterial({side:T.DoubleSide,clipping:true,toneMapped:false,
-        uniforms:{partNumber:{value:(index+1)/255},cameraFar},
+        uniforms:{partNumber:{value:(index+1)/255},fadeAlpha:{value:1},cameraFar},
         vertexShader:`
           #include <clipping_planes_pars_vertex>
           varying float eyeDepth;
@@ -67,10 +67,11 @@ const Asset3D = (() => {
         fragmentShader:`
           #include <packing>
           #include <clipping_planes_pars_fragment>
-          uniform float partNumber,cameraFar;
+          uniform float partNumber,cameraFar,fadeAlpha;
           varying float eyeDepth;
           void main(){
             #include <clipping_planes_fragment>
+            if(fadeAlpha<1. && fadeAlpha<=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715)))))discard;
             gl_FragColor=vec4(packDepthToRGB(eyeDepth/cameraFar),partNumber);
           }`
       });
@@ -171,9 +172,24 @@ const Asset3D = (() => {
       const mat=new T.LineMaterial({color:0x55595b,linewidth:width,transparent:true,opacity,depthWrite:false});
       mat.resolution.copy(vp);mat.polygonOffset=true;mat.polygonOffsetFactor=-1;mat.polygonOffsetUnits=-1;return mat;
     }
+    const plannedExplosion=s.view.explosion?.version===1;
+    const reveals=[];
+    function revealShadow(){
+      return new T.ShaderMaterial({side:T.DoubleSide,uniforms:{fadeAlpha:{value:1}},
+        vertexShader:'void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+        fragmentShader:`
+          #include <packing>
+          uniform float fadeAlpha;
+          void main(){
+            if(fadeAlpha<=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715)))))discard;
+            gl_FragColor=packDepthToRGBA(gl_FragCoord.z);
+          }`});
+    }
     for(const spec of s.parts) {
+      const step=AssemblyExplosion.entry(s,spec);
       const group=new T.Group();group.userData.partId=spec.id;drawRoot.add(group);
-      const item={spec,group,frame:rig.frames.get(spec.id),bodies:[],offset:new T.Vector3(...spec.explode),contactTag:null};
+      const item={spec,group,frame:rig.frames.get(spec.id),bodies:[],step,offset:new T.Vector3(),alpha:1,contactTag:null,shadowDepth:null};
+      if(step.mode==='reveal')reveals.push(step);
       byId.set(spec.id,item);
       const palette=new Map();
       for(const p of spec.pieces) {
@@ -181,7 +197,7 @@ const Asset3D = (() => {
         const local=new T.Group();group.add(local);
         const update=AssemblyMotion.actuator(local,p,s.instruments,s.drives,s.tracks);if(update)pieceUpdates.push(update);
         const finish=AssemblyFinish.resolve(s,p),pattern=finish.pattern;
-        const finishKey=[p.mat,p.finish,p.color].join('|');
+        const finishKey=JSON.stringify([p.mat,p.finish,p.color,finish.opacity]);
         if(!palette.has(finishKey)) {
           const mat=paint(finish);
           const ghost=mat.clone();
@@ -226,7 +242,7 @@ const Asset3D = (() => {
     shadow.renderOrder=-5;shadows.add(shadow);
     let explode=0,cut=0,playing=false,speed=1,time=s.view.startPhase??0,prevTime=performance.now(),phaseIndex=-1,selection=null;
     function advanceClock(now){
-      if(playing&&!document.hidden)time+=Math.max(0,now-prevTime)*.001*speed/s.period;
+      if(playing&&!inspectionHeld()&&!document.hidden)time+=Math.max(0,now-prevTime)*.001*speed/s.period;
       prevTime=Math.max(prevTime,now);
       if(s.playback==='once'&&time>=1&&playing){time=1;playing=false;changed();}
     }
@@ -234,45 +250,75 @@ const Asset3D = (() => {
     let focus=null,selectedInstrument=null,lastReading='';
     const initialDirection=new T.Vector3(),focusCenter=new T.Vector3();
     const tmp=new T.Vector3();
+    const inspectionHeld=()=>plannedExplosion&&explode>0;
+    const displayedTime=()=>inspectionHeld()?0:time;
+    const displayedPhase=()=>Math.min(s.stages.length-1,Math.floor((AssemblyMotion.sceneTime(s,displayedTime())%1)*s.stages.length));
+    let lastAmount=-1;
     function pose(t,e) {
-      t=AssemblyMotion.sceneTime(s,t);rig.tick(t);
-      for(const {frame,group,offset} of byId.values()){
-        frame.matrixWorld.decompose(group.position,group.quaternion,group.scale);group.visible=frame.visible&&(!focus||focus.ids.has(group.userData.partId));
-        group.position.addScaledVector(offset,e);
+      t=AssemblyMotion.sceneTime(s,plannedExplosion&&(e>0||inspectionHeld())?0:t);rig.tick(t);
+      let fadeChanged=false;
+      for(const item of byId.values()){
+        const {frame,group,offset,step}=item;
+        if(lastAmount!==e){
+          const alpha=AssemblyExplosion.visibility(step,e);
+          if(item.alpha!==alpha){item.alpha=alpha;fadeChanged=true;}
+          offset.fromArray(AssemblyExplosion.displacement(step,e));
+        }
+        frame.matrixWorld.decompose(group.position,group.quaternion,group.scale);
+        group.visible=frame.visible&&item.alpha>0&&(!focus||focus.ids.has(item.spec.id));
+        group.position.add(offset);
       }
+      lastAmount=e;
+      if(fadeChanged)appearance();
       for(const update of pieceUpdates)update(t);
       drawRoot.updateMatrixWorld(true);
     }
-    // Sample moving geometry as well as its rest position for stable framing.
-    const bounds=[new T.Box3(),new T.Box3()],samples=[[],[]];
-    for(const e of [0,1]){
-      const boxes=clickables.map(()=>new T.Box3());
-      for(let i=0;i<13;i++){
-        pose(i/12,e);
-        clickables.forEach((body,k)=>{
-          if(body.parent.visible)boxes[k].union(body.geometry.boundingBox.clone().applyMatrix4(body.matrixWorld));
-        });
-      }
-      for(const box of boxes) {
-        if(box.isEmpty())continue;bounds[e].union(box);
-        for(const x of [box.min.x,box.max.x])for(const y of [box.min.y,box.max.y])for(const z of [box.min.z,box.max.z])samples[e].push(new T.Vector3(x,y,z));
+    // Operating motion sets the assembled envelope. A staged extraction can reach its
+    // widest point at an intermediate waypoint. Fit each straight segment at both ends.
+    const stops=plannedExplosion?[...new Set([0,1,...[...byId.values()].flatMap(item=>AssemblyExplosion.keys(item.step))])].sort((a,b)=>a-b):[0,1];
+    const bounds=stops.map(()=>new T.Box3()),samples=stops.map(()=>[]);
+    function includeBox(k,box){
+      if(box.isEmpty())return;
+      bounds[k].union(box);
+      for(const x of [box.min.x,box.max.x])for(const y of [box.min.y,box.max.y])for(const z of [box.min.z,box.max.z])samples[k].push(new T.Vector3(x,y,z));
+    }
+    const operating=clickables.map(()=>new T.Box3()),restBoxes=new Map([...byId.values()].map(item=>[item,new T.Box3()]));
+    for(let i=0;i<13;i++){
+      pose(i/12,0);
+      clickables.forEach((body,k)=>{
+        const item=body.userData.owner;
+        if(!body.parent.visible||!item.group.visible)return;
+        const box=body.geometry.boundingBox.clone().applyMatrix4(body.matrixWorld);
+        operating[k].union(box);if(i===0)restBoxes.get(item).union(box);
+      });
+    }
+    for(const box of operating)includeBox(0,box);
+    for(let k=1;k<stops.length;k++){
+      if(plannedExplosion){
+        for(const [item,box] of restBoxes)includeBox(k,box.clone().translate(tmp.fromArray(AssemblyExplosion.displacement(item.step,stops[k]))));
+      }else{
+        clickables.forEach((body,i)=>includeBox(k,operating[i].clone().translate(tmp.fromArray(body.userData.owner.step.offset))));
       }
     }
     pose(time,0);
-    const maxSize=bounds[1].getSize(new T.Vector3()).length();
+    const maxSize=Math.max(...bounds.map(b=>b.getSize(new T.Vector3()).length()));
+    function framingInterval(){
+      let hi=1;while(hi<stops.length-1&&explode>stops[hi])hi++;
+      return [hi-1,hi,(explode-stops[hi-1])/(stops[hi]-stops[hi-1])];
+    }
     const lightTarget=bounds[0].getCenter(new T.Vector3());
     key.target.position.copy(lightTarget);scene.add(key.target);
     key.position.set(-.55,1,.68).multiplyScalar(maxSize).add(lightTarget);
     Object.assign(key.shadow.camera,{left:-maxSize*.65,right:maxSize*.65,top:maxSize*.65,bottom:-maxSize*.65,near:.1,far:maxSize*3});
     key.shadow.camera.updateProjectionMatrix();
     const centers=bounds.map(b=>b.getCenter(new T.Vector3())),sizes=bounds.map(b=>b.getSize(new T.Vector3()));
-    const distances=[1,1],lastFrameTarget=new T.Vector3();
+    const distances=stops.map(()=>1),lastFrameTarget=new T.Vector3();
     let lastFit=1,initialized=false;
     const right=new T.Vector3().crossVectors(new T.Vector3(0,1,0),defaultDir).normalize();
     const up=new T.Vector3().crossVectors(defaultDir,right).normalize();
     function updateDistance() {
       const tan=Math.tan(T.MathUtils.degToRad(camera.fov*.5));
-      for(const e of [0,1]){
+      for(let e=0;e<stops.length;e++){
         let best=0;for(const pt of samples[e]){
           const d=tmp.copy(pt).sub(centers[e]),z=d.dot(defaultDir);
           best=Math.max(best,z+Math.abs(d.dot(up))/(tan*.82),z+Math.abs(d.dot(right))/(tan*camera.aspect*.85));
@@ -280,8 +326,8 @@ const Asset3D = (() => {
       }
     }
     function frame(reset=false) {
-      const d=T.MathUtils.lerp(distances[0],distances[1],explode);
-      const target=centers[0].clone().lerp(centers[1],explode);
+      const [lo,hi,f]=framingInterval(),d=T.MathUtils.lerp(distances[lo],distances[hi],f);
+      const target=centers[lo].clone().lerp(centers[hi],f);
       const fitted=target.clone();
       if(reset||!initialized){camera.position.copy(defaultDir).multiplyScalar(d).add(target);initialized=true;}
       else {target.add(tmp.copy(controls.target).sub(lastFrameTarget));camera.position.sub(controls.target).multiplyScalar(d/lastFit).add(target);}
@@ -291,21 +337,22 @@ const Asset3D = (() => {
       camera.updateProjectionMatrix();controls.update();lastFit=d;
     }
     function ground() {
-      const size=sizes[0].clone().lerp(sizes[1],explode);
-      const center=centers[0].clone().lerp(centers[1],explode);
-      shadow.position.set(center.x,T.MathUtils.lerp(bounds[0].min.y,bounds[1].min.y,explode)-.025,center.z);
+      const [lo,hi,f]=framingInterval(),size=sizes[lo].clone().lerp(sizes[hi],f);
+      const center=centers[lo].clone().lerp(centers[hi],f);
+      shadow.position.set(center.x,T.MathUtils.lerp(bounds[lo].min.y,bounds[hi].min.y,f)-.025,center.z);
       const footprint=Math.max(size.x*.66,size.y*.29,size.z*.65);
       shadow.scale.set(footprint*1.26,1,footprint*.95);
     }
     function clipping(){
       // Use actual shell bounds projected on the section normal. Endpoints fully restore or ghost all shells.
       let low=Infinity,high=-Infinity;
-      for(const item of byId.values())if(item.spec.shell)for(const mesh of item.bodies){
+      for(const item of byId.values())if(item.spec.shell&&item.group.visible)for(const mesh of item.bodies){
         const b=mesh.geometry.boundingBox;
         for(const x of [b.min.x,b.max.x])for(const y of [b.min.y,b.max.y])for(const z of [b.min.z,b.max.z]){
           const dot=tmp.set(x,y,z).applyMatrix4(mesh.matrixWorld).dot(cutDir);low=Math.min(low,dot);high=Math.max(high,dot);
         }
       }
+      if(!Number.isFinite(low))return;
       frontPlane.constant=T.MathUtils.lerp(high+.015,low-.015,cut);ghostPlane.constant=-frontPlane.constant;
     }
     function clipMaterial(mat,on){
@@ -319,21 +366,28 @@ const Asset3D = (() => {
     function appearance(){
       const picked=emphasizeSelection&&labelsEnabled&&selection&&!focus?selection.item:null;
       contacts.show(!picked&&!focus);
-      for(const item of byId.values())if(item.contactTag)clipMaterial(item.contactTag,Boolean(cut&&item.spec.shell));
+      for(const item of byId.values())if(item.contactTag){
+        item.contactTag.uniforms.fadeAlpha.value=item.alpha;clipMaterial(item.contactTag,Boolean(cut&&item.spec.shell));
+      }
       for(const set of paintMaterials){
         const faded=Boolean(picked&&picked!==set.owner);
         const section=Boolean(cut&&set.shell&&picked!==set.owner);
         set.faded=faded;set.section=section;
-        opacity(set.mat,picked===set.owner?Math.max(set.base,.60):set.base*(faded?contextOpacity:1));clipMaterial(set.mat,section);clipMaterial(set.crease,section);
-        set.crease.opacity=faded?contextOpacity*.46:.76;set.ghostCrease.opacity=faded?contextOpacity*.19:.22;
-        set.ghost.opacity=(.13-.067*cut)*(faded?contextOpacity:1);
+        const alpha=set.owner.alpha;
+        opacity(set.mat,alpha*(picked===set.owner?Math.max(set.base,.60):set.base*(faded?contextOpacity:1)));clipMaterial(set.mat,section);clipMaterial(set.crease,section);
+        set.crease.opacity=alpha*(faded?contextOpacity*.46:.76);set.ghostCrease.opacity=alpha*(faded?contextOpacity*.19:.22);
+        set.ghost.opacity=alpha*(.13-.067*cut)*(faded?contextOpacity:1);
         set.mat.emissive.set(picked===set.owner?pickHighlight:'#000000');
       }
       for(const {body,ghostEdges,set,shade} of lineSets){
         if(ghostEdges)ghostEdges.visible=set.section;
         if(shade)shade.visible=set.section;
-        if(body.material!==set.mat){opacity(body.material,set.faded?contextOpacity:1);clipMaterial(body.material,set.section);}
-        body.castShadow=set.base>=1&&body.userData.geometrySpec.shape!=='dial'&&!set.section&&!set.faded;
+        if(body.material!==set.mat){opacity(body.material,set.owner.alpha*(set.faded?contextOpacity:1));clipMaterial(body.material,set.section);}
+        body.castShadow=set.base>=1&&body.userData.geometrySpec.shape!=='dial'&&!set.section&&!set.faded&&set.owner.alpha>0;
+        if(body.castShadow&&set.owner.alpha<1){
+          set.owner.shadowDepth??=revealShadow();set.owner.shadowDepth.uniforms.fadeAlpha.value=set.owner.alpha;
+          body.customDepthMaterial=set.owner.shadowDepth;
+        }else body.customDepthMaterial=undefined;
       }
     }
     function setCut(v) {
@@ -344,7 +398,8 @@ const Asset3D = (() => {
     }
     function getState(){
       return {explode,cutThrough:focus?focus.cut:cut,playing,speed,navigation,labels:labelsEnabled,emphasizeSelection,
-        selected:selection?.item.spec.id||null,focused:Boolean(focus),phase:phaseIndex,cycle:time};
+        selected:selection?.item.spec.id||null,focused:Boolean(focus),phase:displayedPhase(),cycle:displayedTime(),
+        inspectionHeld:inspectionHeld(),resumeCycle:time};
     }
     function changed(){emit('statechange',getState());}
     function labels(){
@@ -431,6 +486,7 @@ const Asset3D = (() => {
         visible:selection.body.parent.visible&&selection.item.group.visible&&p.z>=-1&&p.z<=1&&Math.abs(p.x)<=1&&Math.abs(p.y)<=1});
     }
     function reset(){
+      advanceClock(performance.now());
       if(focus)leaveFocus();
       controls.reset();setExplosion(0);setCut(0);choose(null);frame(true);changed();
     }
@@ -468,7 +524,7 @@ const Asset3D = (() => {
       for(const k of ['labels','playing','emphasizeSelection'])if(k in patch&&typeof patch[k]!=='boolean')throw new TypeError(k+' must be boolean');
       if('speed' in patch&&(!Number.isFinite(patch.speed)||patch.speed<.25||patch.speed>4))throw new RangeError('Speed must be 0.25 to 4.');
       if('navigation' in patch&&!['pan','orbit'].includes(patch.navigation))throw new RangeError('Choose pan or orbit.');
-      if('cycle' in patch||'playing' in patch||'speed' in patch)advanceClock(performance.now());
+      if('cycle' in patch||'playing' in patch||'speed' in patch||'explode' in patch)advanceClock(performance.now());
       if(focus&&('explode' in patch||'cutThrough' in patch||patch.labels===false))leaveFocus();
       if('cycle' in patch){time=patch.cycle;pose(time,focus?0:explode);}
       if('explode' in patch)setExplosion(patch.explode);
@@ -494,7 +550,8 @@ const Asset3D = (() => {
       if(radius!==undefined&&!(Number.isFinite(radius)&&radius>0))throw RangeError('Expected a positive framing radius');
       if(focus)leaveFocus();
       dir.normalize();
-      const target=part?byId.get(part).group.localToWorld(new T.Vector3(...at)):centers[0].clone().lerp(centers[1],explode);
+      const [lo,hi,f]=framingInterval();
+      const target=part?byId.get(part).group.localToWorld(new T.Vector3(...at)):centers[lo].clone().lerp(centers[hi],f);
       const horizontal=new T.Vector3().crossVectors(new T.Vector3(0,1,0),dir).normalize();
       const vertical=new T.Vector3().crossVectors(dir,horizontal);
       const tan=Math.tan(T.MathUtils.degToRad(camera.fov*.5));
@@ -502,7 +559,7 @@ const Asset3D = (() => {
         const delta=p.clone().sub(centers[e]);
         return Math.max(d,delta.dot(dir)+Math.max(Math.abs(delta.dot(vertical))/(.88*tan),Math.abs(delta.dot(horizontal))/(.91*tan*camera.aspect)));
       },0);
-      const d=radius===undefined?T.MathUtils.lerp(fit(0),fit(1),explode):radius/(tan*Math.min(1,camera.aspect));
+      const d=radius===undefined?T.MathUtils.lerp(fit(lo),fit(hi),f):radius/(tan*Math.min(1,camera.aspect));
       controls.target.copy(target);camera.position.copy(dir).multiplyScalar(d).add(target);
       controls.minDistance=Math.max(.001,d*.12);controls.maxDistance=Math.max(lastFit*4,d*4);
       camera.near=Math.max(.001,d/900);camera.far=Math.max(d*24,maxSize*8);camera.updateProjectionMatrix();controls.update();
@@ -514,6 +571,7 @@ const Asset3D = (() => {
       if(wasFocused)enterFocus();
     }
     const observer=new ResizeObserver(resize);resize();controls.saveState();observer.observe(canvas);
+    let lastStageLabel;
     function draw(now){
       advanceClock(now);
       pose(time,focus?0:explode);if(cut)clipping();
@@ -521,14 +579,15 @@ const Asset3D = (() => {
         const center=focusBounds().getCenter(new T.Vector3());tmp.copy(center).sub(focusCenter);camera.position.add(tmp);controls.target.add(tmp);focusCenter.copy(center);
       }
       if(selectedInstrument){
-        const value=AssemblyMotion.reading(selectedInstrument,AssemblyMotion.sceneTime(s,time));
+        const value=AssemblyMotion.reading(selectedInstrument,AssemblyMotion.sceneTime(s,displayedTime()));
         const formatted=AssemblyDial.formatReading(selectedInstrument,value);
         const mark=value.toFixed(Math.max(2,AssemblyDial.decimals(selectedInstrument)));
         if(mark!==lastReading){emit('readingchange',{value,formatted,unit:selectedInstrument.unit,instrument:selectedInstrument});lastReading=mark;}
       }
-      const i=Math.min(s.stages.length-1,Math.floor((AssemblyMotion.sceneTime(s,time)%1)*s.stages.length));
-      if(i!==phaseIndex){phaseIndex=i;emit('phasechange',{index:i,label:s.stages[i]});}
-      controls.update();camera.updateMatrixWorld();anchor();contacts.update(time,focus?0:explode);renderer.render(scene,camera);
+      const i=displayedPhase();
+      const label=inspectionHeld()?(reveals.some(step=>explode>step.start&&explode<step.end)?'Inspection reveal':'Exploded view'):s.stages[i];
+      if(i!==phaseIndex||label!==lastStageLabel){phaseIndex=i;lastStageLabel=label;emit('phasechange',{index:i,label});}
+      controls.update();camera.updateMatrixWorld();anchor();contacts.update(displayedTime(),focus?0:explode);renderer.render(scene,camera);
       if(active)raf=requestAnimationFrame(draw);
     }
     function destroy(){
@@ -536,6 +595,7 @@ const Asset3D = (() => {
       if(!hadTabIndex)canvas.removeAttribute('tabindex');
       const geometries=new Set(),materials=new Set(),textures=new Set();
       scene.traverse(node=>{if(node.geometry)geometries.add(node.geometry);if(node.material)materials.add(node.material);});
+      for(const item of byId.values())if(item.shadowDepth)materials.add(item.shadowDepth);
       for(const entry of paintMaterials)for(const value of Object.values(entry))if(value?.isMaterial)materials.add(value);
       for(const mat of materials){if(mat.map)textures.add(mat.map);mat.dispose();}
       for(const resource of [...geometries,...textures])resource.dispose();
@@ -543,7 +603,7 @@ const Asset3D = (() => {
     }
     function getReadings(){
       return Object.fromEntries(Object.entries(s.instruments||{}).map(([id,dial])=>{
-        const value=AssemblyMotion.reading(dial,AssemblyMotion.sceneTime(s,time));
+        const value=AssemblyMotion.reading(dial,AssemblyMotion.sceneTime(s,displayedTime()));
         return [id,{value,formatted:AssemblyDial.formatReading(dial,value),unit:dial.unit}];
       }));
     }

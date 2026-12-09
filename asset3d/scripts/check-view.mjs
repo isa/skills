@@ -39,8 +39,17 @@ await withBrowser(async({send,evaluate,errors,requests})=>{
   const rest=await modelPixels();
   await act('cut','85','input');assert(!assembled.equals(await capture('section')),'Section did not change output');
   assert(rest!==await modelPixels(),'Section did not expose different model pixels');
-  await act('cut','0','input');await act('explode','100','input');await capture('exploded');
+  await act('cut','0','input');
+  const planned=await evaluate("JSON.parse(document.getElementById('scene-data').textContent).view.explosion?.version===1");
+  if(planned){
+    await evaluate("__reviewViewer.setState({playing:false,cycle:.31})");
+    await act('explode','50','input');
+    assert(await evaluate("__reviewViewer.getState().inspectionHeld && __reviewViewer.getState().cycle===0"),'Exploded travel left its verified assembly pose');
+    await capture('exploded-mid');
+  }
+  await act('explode','100','input');await capture('exploded');
   await act('explode','0','input');
+  if(planned)assert(await evaluate("Math.abs(__reviewViewer.getState().cycle-.31)<.000001"),'Returning to the assembly changed its parked operating time');
   const phases=await evaluate("JSON.parse(document.getElementById('scene-data').textContent).inspection?.phases||[0,.33]");
   const seek=async t=>{
     await evaluate(`__reviewViewer.setState({playing:false,cycle:${t}});new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);

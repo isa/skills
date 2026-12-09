@@ -5,7 +5,7 @@ import {withBrowser} from './browser.mjs';
 
 const [source,destination]=process.argv.slice(2);
 const assets=fileURLToPath(new URL('../assets/',import.meta.url));
-const names=['vendor.js','motion.js','geometry.js','dials.js','finishes.js','export-vendor.js','export-scene.js'];
+const names=['vendor.js','motion.js','explosion.js','geometry.js','dials.js','finishes.js','export-vendor.js','export-scene.js'];
 const scripts=await Promise.all(names.map(n=>readFile(path.join(assets,n),'utf8')));
 const data=JSON.stringify(JSON.parse(await readFile(source,'utf8'))).replace(/</g,'\\u003c');
 const page=path.join(path.dirname(destination),'export.html');
