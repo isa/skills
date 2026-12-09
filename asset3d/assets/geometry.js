@@ -13,9 +13,9 @@ const AssemblyGeometry = (() => {
     path.absarc(0,0,radius,0,tau,true);
     return path;
   }
-  function teeth(r,n,internal) {
+  function teeth(r,n,internal,toothFraction=.5) {
     const m=2*r/n, base=r*Math.cos(Math.PI/9);
-    const pitch=tau/n, half=pitch/4;
+    const pitch=tau/n, half=pitch*toothFraction/2;
     const involute = radius => {
       const a=Math.acos(Math.min(1,base/radius));
       return Math.tan(a)-a;
@@ -43,9 +43,9 @@ const AssemblyGeometry = (() => {
     const shape=new T.Shape();
     if (inside || !geared) {
       shape.absarc(0,0,inside?r+3.3*dx/spec.teeth:r,0,tau,false);
-      shape.holes.push(inside?new T.Path(teeth(r,spec.teeth,true).reverse()):circle(r*(spec.bore??.65)));
+      shape.holes.push(inside?new T.Path(teeth(r,spec.teeth,true,spec.toothFraction).reverse()):circle(r*(spec.bore??.65)));
     } else {
-      const pts=teeth(r,spec.teeth,false);
+      const pts=teeth(r,spec.teeth,false,spec.toothFraction);
       shape.setFromPoints(pts);
       shape.closePath();
       shape.holes.push(circle(r*(spec.bore??.22)));
@@ -122,7 +122,8 @@ const AssemblyGeometry = (() => {
     switch(p.shape) {
       case 'chainLink':return chainLink(p);
       case 'dial':return new T.CircleGeometry(.5,96).scale(x,y,1);
-      case 'box': return new T.RoundedBoxGeometry(x,y,z,3,Math.min(.105,Math.min(x,y,z)*.19));
+      case 'box': return p.bevelSegments===0?new T.RoundedBoxGeometry(1,1,1,0,0).scale(x,y,z):
+        new T.RoundedBoxGeometry(x,y,z,p.bevelSegments??3,Math.min(.105,Math.min(x,y,z)*.19));
       case 'cylinder':return new T.CylinderGeometry(x/2*(p.top??1),x/2,y,48).scale(1,1,z/x);
       case 'ellipsoid':return new T.SphereGeometry(1,40,28).scale(x/2,y/2,z/2);
       case 'ring':case 'gear':case 'internalGear':return wheel(p);

@@ -8,7 +8,8 @@ function mergeStatic(pieces){
   const groups=new Map();
   for(const p of pieces){
     if(p.motion || p.shape==='dial' || p.shape==='batch')throw Error('Batch only static geometry of the same physical part');
-    const finish={mat:p.mat,...(p.color?{color:p.color}:{}),...(p.finish?{finish:p.finish}:{})};
+    const finish={mat:p.mat,...(p.color?{color:p.color}:{}),...(p.finish?{finish:p.finish}:{}),
+      ...(p.opacity!==undefined?{opacity:p.opacity}:{})};
     const key=JSON.stringify(finish);
     if(!groups.has(key))groups.set(key,{finish,vertices:[],faces:[]});
     const g=groups.get(key),geo=G.geometry(p),node=new T.Object3D();

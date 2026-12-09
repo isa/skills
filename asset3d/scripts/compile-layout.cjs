@@ -65,6 +65,19 @@ function inspectRest(layout, inspection){
   if(!['once','loop'].includes(layout.playback))failures.push('Choose once or loop for playback');
   if(!Array.isArray(layout.stages)||layout.stages.length<1||layout.stages.length>6||layout.stages.some(s=>typeof s!=='string'||s.length<2||s.length>65))
     failures.push('Use 1–6 readable stage names, each 2–65 characters');
+  if(layout.steps!==undefined){
+    const fraction=n=>Number.isFinite(n)&&n>=0&&n<=1;
+    const readable=(s,min,max)=>typeof s==='string'&&s.trim().length>=min&&s.trim().length<=max;
+    if(!Array.isArray(layout.steps)||layout.steps.length<1||layout.steps.length>12)failures.push('Use 1–12 guided steps');
+    else for(const [i,step] of layout.steps.entries()){
+      const name='Guided step '+(i+1);
+      if(!readable(step?.title,2,100)||!readable(step?.description,12,600))
+        failures.push(name+' requires a title of 2–100 characters and a description of 12–600 characters');
+      if(!fraction(step?.phase))failures.push(name+' phase must be a number from 0 to 1');
+      if(step?.cutThrough!==undefined&&!fraction(step.cutThrough))failures.push(name+' cutThrough must be a number from 0 to 1; use focus for a part ID');
+      if(step?.focus!=null&&step.focus!==''&&!parts.has(step.focus))failures.push(name+' focus must be a registered part ID');
+    }
+  }
   const nativeKinds=['joint','slider','gearMesh','path','valveTiming','bore','axialGap'];
   for(const c of layout.checks){
     if(!nativeKinds.includes(c.kind))failures.push('Unsupported native check '+c.kind+'. Source spans and readings belong to the separate inspection plan.');
@@ -101,8 +114,10 @@ function inspectRest(layout, inspection){
       failures.push(t.id+' at the rest datum measures '+value+'; the frozen range is '+t.range.join(' to ')+'. Registered parts: '+JSON.stringify(frames));
     }
   }
-  const badFinishes=Object.entries(layout.finishes||{}).filter(([,v])=>!v||Object.keys(v).some(k=>!['roughness','metalness','pattern'].includes(k)));
-  if(badFinishes.length)failures.push('out.finishes only accepts roughness, metalness and pattern. Put color on a mesh or in the semantic palette. Invalid finishes: '+badFinishes.map(([k])=>k).join(', '));
+  const badFinishes=Object.entries(layout.finishes||{}).filter(([,v])=>!v||Object.keys(v).some(k=>!['roughness','metalness','pattern'].includes(k))||
+    ['roughness','metalness'].some(k=>k in v&&(!Number.isFinite(v[k])||v[k]<0||v[k]>1))||
+    ('pattern' in v&&!['plain','wood','brushed'].includes(v.pattern)));
+  if(badFinishes.length)failures.push('out.finishes accepts roughness and metalness from 0 to 1, and pattern plain, wood or brushed. Model physical tread as geometry. Put color on a mesh or in the semantic palette. Invalid finishes: '+badFinishes.map(([k])=>k).join(', '));
   if(layout.tracks&&(typeof layout.tracks!=='object'||Array.isArray(layout.tracks)))failures.push('out.tracks requires a map keyed by track ID. The group helper rollerCircuit creates a fully occupied chain including links and wrap arcs.');
   const explicit=id=>{
     for(let p=parts.get(id);p;p=parts.get(p.parent))if(p.motion)return true;

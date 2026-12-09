@@ -92,8 +92,11 @@ function surfaceGrid(id,uSegments,vSegments,point,mat,options={}){
   if(typeof mat!=='string')throw Error('surfaceGrid material needs a semantic key such as graphite. Set the pigment with {color:"#RRGGBB"} in the final options argument.');
   if(![uSegments,vSegments].every(n=>Number.isInteger(n)&&n>0&&n<=120)||typeof point!=='function')
     throw Error('A parametric surface needs 1–120 cells per axis and a world-point function');
-  const {thickness=0,omit=()=>false,flip=false,...appearance}=options;
+  const {thickness=0,bottomY,omit=()=>false,flip=false,...appearance}=options;
   if(!Number.isFinite(thickness)||thickness<0||typeof omit!=='function')throw Error('Use a nonnegative surface thickness and a cell mask function');
+  if(bottomY!==undefined&&(!Number.isFinite(bottomY)||thickness!==0))throw Error('Choose either a horizontal bottomY in world coordinates or a positive thickness');
+  const solid=thickness>0||bottomY!==undefined;
+  const localBottom=bottomY===undefined?null:bottomY-origins[ownerOf(id)][1];
   const vertices=[],faces=[],top=new Map(),border=new Map();
   function vertex(i,j){
     const key=j*(uSegments+1)+i;
@@ -111,12 +114,16 @@ function surfaceGrid(id,uSegments,vSegments,point,mat,options={}){
     if(omit((i+.5)/uSegments,(j+.5)/vSegments))continue;
     const a=vertex(i,j),b=vertex(i+1,j),c=vertex(i+1,j+1),d=vertex(i,j+1);
     faces.push([a,d,b],[b,d,c]);
-    if(thickness){borderEdge(a,d);borderEdge(d,c);borderEdge(c,b);borderEdge(b,a);}
+    if(solid){borderEdge(a,d);borderEdge(d,c);borderEdge(c,b);borderEdge(b,a);}
   }
   if(!faces.length)throw Error('The surface mask removed every cell');
-  if(thickness){
+  if(solid){
     const n=vertices.length,topFaces=faces.length;
-    for(let i=0;i<n;i++)vertices.push(add(vertices[i],[0,-thickness,0]));
+    for(let i=0;i<n;i++){
+      const [x,y,z]=vertices[i];
+      if(localBottom!==null&&localBottom>=y)throw Error('The section bottomY must be below every sampled top vertex');
+      vertices.push([x,localBottom??(y-thickness),z]);
+    }
     for(let i=0;i<topFaces;i++){const [a,b,c]=faces[i];faces.push([c+n,b+n,a+n]);}
     for(const [a,b] of border.values())faces.push([b,a,a+n],[b,a+n,b+n]);
   }
@@ -130,16 +137,25 @@ function batch(id,draw){
   const pieces=items.splice(start);
   if(pieces.length)items.push({shape:'batch',pieces});
 }
-function rollerCircuit(id,key,pulleys,pitch,width,height,advance){
-  // Pulleys in travel order, in the same world XY plane. A positive winding is clockwise.
+function rollerCircuit(id,key,pulleys,pitch,width,height,advance,options={}){
+  // Parallel sprockets in travel order. A positive winding is clockwise.
   const xy=pulleys.map(p=>p.at), w=pulleys.map(p=>p.winding);
   const r=pulleys.map(p=>constructionVersion===1?p.teeth*pitch/TAU:pitch/(2*Math.sin(Math.PI/p.teeth)));
-  if(new Set(xy.map(p=>p[2].toFixed(6))).size!==1)throw Error('All pulley centers must share a plane');
+  const maxSkew=options.maxLateralAngle;
+  if(maxSkew!==undefined&&(!Number.isFinite(maxSkew)||maxSkew<=0||maxSkew>=90))
+    throw Error('Give the supported lateral chain angle in degrees between 0 and 90');
+  if(maxSkew===undefined&&new Set(xy.map(p=>p[2].toFixed(6))).size!==1)
+    throw Error('All pulley centers must share a plane unless the chain permits a documented lateral angle');
   const entry=[],exit=[],pts=[];
   for(let i=0;i<xy.length;i++){
     const j=(i+1)%xy.length,[x,y]=sub(xy[j],xy[i]),distance=Math.hypot(x,y);
     const heading=Math.atan2(y,x)-Math.asin((w[i]*r[i]-w[j]*r[j])/distance);
     if(!Number.isFinite(heading))throw Error('Pitch circles need a real common tangent');
+    if(maxSkew!==undefined){
+      const tangentLength=Math.sqrt(distance*distance-(w[i]*r[i]-w[j]*r[j])**2);
+      const skew=degrees(Math.atan2(Math.abs(xy[j][2]-xy[i][2]),tangentLength));
+      if(skew>maxSkew+1e-9)throw Error('Free span '+i+' to '+j+' has a lateral angle of '+skew.toFixed(3)+' degrees, above '+maxSkew);
+    }
     exit[i]=heading+w[i]*Math.PI/2;entry[j]=heading+w[j]*Math.PI/2;
   }
   const lengths=[],wrap=[],atAngle=(i,angle)=>add(xy[i],[r[i]*Math.cos(angle),r[i]*Math.sin(angle),0]);
@@ -156,19 +172,20 @@ function rollerCircuit(id,key,pulleys,pitch,width,height,advance){
       pts.push(p);
     }
   }
-  // A coplanar roller chain cannot pass through itself. Winding determines the tangent branch.
+  // Keep the transmission uncrossed in side elevation. Winding determines the tangent branch.
   const orient=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
   for(let i=0;constructionVersion>=2&&i<pts.length;i++)for(let j=i+2;j<pts.length;j++){
     if(i===0&&j===pts.length-1)continue;
     const a=pts[i],b=pts[(i+1)%pts.length],c=pts[j],d=pts[(j+1)%pts.length];
     if(orient(a,b,c)*orient(a,b,d)<-1e-12&&orient(c,d,a)*orient(c,d,b)<-1e-12)
-      throw Error('The coplanar chain crosses itself. Correct the tangent branches by checking pulley order, winding signs and the actual return-guide locations.');
+      throw Error('The chain crosses itself in side elevation. Correct the tangent branches by checking pulley order, winding signs and the actual return-guide locations.');
   }
   distance+=Math.hypot(...sub(pts[0],pts[pts.length-1]));
   const count=2*Math.round(distance/(2*pitch));
   if(count<4||count>360||Math.abs(distance/count-pitch)>pitch*.012)
     throw Error('Adjust the tensioner to fit an even number of chain pitches. Path '+distance+' with pitch '+pitch);
   result.tracks[key]={points:pts.map(p=>local(id,p)),normal:[0,0,1],segments:count,advance};
+  if(maxSkew!==undefined)result.tracks[key].maxLateralAngle=maxSkew;
   for(let i=0;i<count;i++)put(id,{shape:'chainLink',mat:'steel',size:[pitch,height,width],outer:i%2===0,motion:{kind:'track',track:key,index:i}});
   return {count,effectivePitch:distance/count,toothPhaseDegrees:entry.map((a,i)=>degrees(a-w[i]*(.5*pitch-lengths[i]%pitch)/r[i]))};
 }

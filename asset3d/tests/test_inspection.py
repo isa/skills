@@ -6,10 +6,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
-from author_geometry import combine, compile_group, fingerprint
+from author_geometry import combine, compile_group, fingerprint, group_checkpoint, write_fitted_profiles
+from providers import Author
 from inspection import validate_plan, validate_verdict
 
 SOURCES=[{'title':'Reference drawing','document':'Assembly A, sheet 3'}]
@@ -111,6 +113,9 @@ class InspectionTests(unittest.TestCase):
         good=run(code,tests)
         self.assertEqual(good.returncode,0,good.stderr)
         self.assertAlmostEqual(json.loads(good.stdout)['dimensions']['zAngle'],90)
+        guided=code+"out.steps=[{title:'Fit the pin',description:'Slide the pin into its socket.',phase:0,cutThrough:.4,focus:'pin'}];"
+        self.assertEqual(run(guided,tests).returncode,0)
+        self.assertIn('cutThrough must be a number',run(guided.replace('cutThrough:.4',"cutThrough:'pin'"),tests).stderr)
         tests[1]['range']=[1.999,2.001]
         bad=run(code,tests)
         self.assertNotEqual(bad.returncode,0)
@@ -128,6 +133,14 @@ class InspectionTests(unittest.TestCase):
         self.assertEqual(valid['tracks']['path']['segments'],80)
         with self.assertRaisesRegex(ValueError,'crosses itself'):
             compile_group(drawing,'drive',program.replace('SIGN','-1'))
+        offset=program.replace('SIGN','1').replace('[3,0,0]','[3,0,.1]')
+        with self.assertRaisesRegex(ValueError,'must share a plane'):
+            compile_group(drawing,'drive',offset)
+        def limit(degrees):return offset.replace(',20);',',20,{maxLateralAngle:'+str(degrees)+'});')
+        fitted=compile_group(drawing,'drive',limit(2))['tracks']['path']
+        self.assertEqual({round(p[2],6) for p in fitted['points']},{0,.1})
+        with self.assertRaisesRegex(ValueError,'lateral angle'):
+            compile_group(drawing,'drive',limit(1))
 
     def test_world_grid_preserves_open_hole_and_closes_cut_faces(self):
         drawing={'unitScale':{'sceneUnitsPerSourceUnit':.1},'parts':[{'id':'slab','group':'structure','at':[4,0,2]}]}
@@ -146,6 +159,12 @@ class InspectionTests(unittest.TestCase):
                 center=[sum(p[k] for p in points)/3 for k in (0,2)]
                 self.assertFalse(all(1<x<2 for x in center))
         self.assertTrue(all(n==1 and edges.get((b,a))==1 for (a,b),n in edges.items()))
+        slope="surfaceGrid('slab',2,2,(u,v)=>[4+u,3+u,2+v],'steel',{bottomY:2});"
+        raised={**drawing,'parts':[{**drawing['parts'][0],'at':[4,2,2]}]}
+        vertices=compile_group(raised,'structure',slope)['pieces']['slab'][0]['vertices']
+        self.assertEqual([v[1] for v in vertices[9:]],[0]*9)
+        with self.assertRaisesRegex(ValueError,'below every sampled'):
+            compile_group(raised,'structure',slope.replace('bottomY:2','bottomY:3.1'))
 
     def test_unit_drawing_uses_named_world_anchors_once(self):
         drawing={'unitScale':{'sceneUnitsPerSourceUnit':.005},'landmarks':{'fixture':[2,3,0]},
@@ -156,6 +175,39 @@ class InspectionTests(unittest.TestCase):
         self.assertEqual(parts[0]['size'],[.045,.5,.045])
         self.assertEqual(parts[0]['at'],[0,0,0])
         self.assertEqual(parts[1]['featureName'],'seat')
+
+    def test_fitted_members_share_the_source_datum_and_replay(self):
+        task={'subject':'A supported rail','group':'rails','sourceUnit':'mm','source':{'sources':SOURCES},
+              'localLandmarks':{'socket':[0,0,0],'end':[30,0,0]}}
+        drawing={'unitScale':{'sceneUnitsPerSourceUnit':.01},'parts':[{'id':'bar','at':[4,0,0],'group':'rails'}]}
+        def reply(author,stage,instructions,context,budget,check,**options):
+            if stage=='register-profile-members':
+                value={'joints':[{'id':'splice','at':[15,0,0]}], 'members':[
+                    {'id':a,'start':b,'end':c,'material':'steel','color':'#787878','side':[0,0,1]}
+                    for a,b,c in [('first','socket','splice'),('second','splice','end')]]}
+            else:value={'startRadii':[3,2],'interior':[],'endRadii':[3,2]}
+            check(value)
+            return value,fingerprint([stage,context])
+        def compile_reply(reply):return compile_group(drawing,'rails',reply['code'])
+        with tempfile.TemporaryDirectory() as folder,patch('author_geometry.ask',side_effect=reply):
+            author=Author('host','test-author','',Path(folder))
+            program,key=write_fitted_profiles(author,'bar',task,'Check the splice',compile_reply)
+            parts=compile_reply(program)['pieces']['bar']
+            self.assertAlmostEqual(max(v[0] for v in parts[0]['vertices']),.15)
+            self.assertAlmostEqual(min(v[0] for v in parts[1]['vertices']),.15)
+            self.assertEqual(group_checkpoint(author,task['source'],'rails',key,['bar'])['code'],program['code'])
+            with self.assertRaisesRegex(ValueError,'different physical parts'):
+                group_checkpoint(author,task['source'],'rails',key,['housing'])
+
+    def test_small_flat_boxes_keep_physical_size_and_opacity_after_batching(self):
+        drawing={'unitScale':{'sceneUnitsPerSourceUnit':1},'parts':[{'id':'sample','at':[0,0,0],'group':'lab'}]}
+        code="batch('sample',()=>{for(const alpha of [.3,.9])body('layer','box',[0,0,0],[.04,.02,.03],'water',[0,0,0],{opacity:alpha,bevelSegments:0});});"
+        pieces=compile_group(drawing,'lab',code)['pieces']['sample']
+        self.assertEqual([p['opacity'] for p in pieces],[.3,.9])
+        for p in pieces:
+            self.assertEqual(len(p['faces']),12)
+            for i,span in enumerate([.04,.02,.03]):
+                self.assertAlmostEqual(max(v[i] for v in p['vertices'])-min(v[i] for v in p['vertices']),span)
 
     def test_instrument_precision_preserves_distinct_states(self):
         script=(ROOT/'assets/dials.js').read_text()+"""

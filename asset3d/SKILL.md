@@ -64,6 +64,8 @@ The generator samples the actual renderer kinematics and validates declared cons
 
 ## Inspect the result
 
+For each moving assembly, identify both its mounting contacts and the surrounding material it must clear. Measure the real surfaces on both sides over travel. A wheel can be attached at its axle while the frame passes through its tire. Apply the same test to a rod in a bore, an organ against its anatomical boundaries, a fluid path through apparatus, and rising material at a geological interface. Preserve the measured failure as a regression case, add the missing inspection to the plan, and rerun the whole assembly.
+
 Run `node <skill>/scripts/check-view.mjs <viewer.html> <scratch-capture-directory>`. It exercises the published HTML and saves assembled, sectioned, exploded and focused views. On systems with a different Chrome or Chromium executable, set `ASSET3D_CHROME` to its path. An available WebGL browser can also be used directly. Look at these images beside the subject reference. Check fit and motion through a cycle, legibility in both viewport sizes and whether close-ups reveal the actual part. Correct visual or mechanical mismatches before delivery.
 
 Place part names and explanations in a fixed HTML inspector outside the canvas. Use selectable, wrapping text at normal CSS size. Mark the selected surface with just a fixed-size charcoal and white bullseye. Fade surrounding parts to 9% of their normal opacity during inspection. Keep the label in its dock. Verify the label and marker over light, dark and saturated materials on desktop and mobile. Physical dial markings belong on the instrument itself.

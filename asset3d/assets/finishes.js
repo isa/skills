@@ -5,7 +5,7 @@ const AssemblyFinish=(()=>{
     const key=piece.mat,finish=scene.finishes?.[piece.finish??key]??{};
     const [metalness,roughness]=values[key]||[.06,.53];
     return {color:piece.color||scene.view.theme.palette[key],metalness:finish.metalness??metalness,
-      roughness:finish.roughness??roughness,opacity:key==='glass'?.23:key==='water'?.76:1,
+      roughness:finish.roughness??roughness,opacity:piece.opacity??(key==='glass'?.23:key==='water'?.76:1),
       pattern:finish.pattern??(key==='wood'?'wood':'plain')};
   }
   return {resolve};

@@ -38,6 +38,16 @@ def words(value, low, high, label):
     require(isinstance(value, str) and low <= len(value.strip()) <= high, f"{label} needs {low}–{high} characters")
 
 
+def validate_steps(steps, ids):
+    for step in sequence(steps,1,12,"guided steps"):
+        require(isinstance(step,dict),"each guided step must be an object")
+        words(step.get("title"),2,100,"step title")
+        words(step.get("description"),12,600,"step description")
+        numeric(step.get("phase"),0,1,"step phase")
+        if "cutThrough" in step:numeric(step["cutThrough"],0,1,"step cut-through")
+        if step.get("focus") not in (None,""):require(isinstance(step["focus"],str) and step["focus"] in ids,"step references an unknown physical part")
+
+
 def validate_brief(value):
     require(isinstance(value, dict), "design brief must be an object")
     require(value.get("family") in FAMILIES, "unknown assembly family")
@@ -102,10 +112,14 @@ def validate_piece(piece, label):
     require(isinstance(piece, dict), label + " must be an object")
     shape = piece.get("shape")
     require(shape in SHAPES, label + " has an unknown shape")
+    if "bevelSegments" in piece:
+        require(shape=="box" and type(piece["bevelSegments"]) is int and 0<=piece["bevelSegments"]<=4,
+                label+" requires 0–4 box bevel segments")
     require(isinstance(piece.get("mat"),str) and piece["mat"] in MATERIALS, label+" has unknown material "+repr(piece.get("mat"))+
             ". Choose "+", ".join(sorted(MATERIALS))+". Set color separately for the pigment.")
     if "color" in piece:
         require(isinstance(piece["color"],str) and re.fullmatch(r"#[0-9a-fA-F]{6}",piece["color"]),label+" color must be #RRGGBB")
+    if "opacity" in piece:numeric(piece["opacity"],0,1,label+" material opacity")
     for k, lim in (("at", 24), ("rot", 720)):
         if k in piece:
             vector(piece[k], 3, -lim, lim, label + " " + k)
@@ -139,6 +153,9 @@ def validate_piece(piece, label):
     if shape in {"gear", "internalGear"}:
         teeth = piece.get("teeth")
         require(type(teeth) is int and 8 <= teeth <= 96, label + " teeth must be integer 8–96")
+    if "toothFraction" in piece:
+        require(shape in {"gear","internalGear"},label+" tooth fraction requires a toothed wheel")
+        numeric(piece["toothFraction"],.1,.9,label+" pitch-circle tooth fraction")
     if "bore" in piece:
         numeric(piece["bore"], 0.03, 0.97, label + " bore ratio")
     if "top" in piece:
@@ -232,7 +249,18 @@ def validate(scene):
         numeric(tr.get("advance"),-360,360,key+" pitches per cycle")
         vector(tr.get("normal"),3,-1,1,key+" track normal")
         require(abs(sum(v*v for v in tr["normal"])-1)<.001 and tr["advance"]!=0,key+" needs a unit normal and nonzero travel")
-        require(all(abs(sum((v-w)*n for v,w,n in zip(pt,pts[0],tr["normal"])))<.001 for pt in pts),key+" pitch path leaves its plane")
+        if "maxLateralAngle" in tr:
+            limit=tr["maxLateralAngle"]
+            numeric(limit,0,90,key+" maximum lateral chain angle")
+            require(0<limit<90,key+" lateral angle must be between 0 and 90 degrees")
+            for a,b in zip(pts,pts[1:]+pts[:1]):
+                delta=[v-w for v,w in zip(b,a)]
+                length=math.hypot(*delta)
+                normal_travel=abs(sum(v*n for v,n in zip(delta,tr["normal"])))
+                require(length>0 and normal_travel<=length*math.sin(math.radians(limit))+1e-8,
+                        key+" free span exceeds its allowed lateral angle")
+        else:
+            require(all(abs(sum((v-w)*n for v,w,n in zip(pt,pts[0],tr["normal"])))<.001 for pt in pts),key+" pitch path leaves its plane")
     occupied={key:set() for key in tracks}
     drives=scene.get("drives",{})
     require(isinstance(drives,dict),"drives must be a map of phase samples")
@@ -282,12 +310,7 @@ def validate(scene):
                 needles.add(spec["motion"]["instrument"])
     require(faces==needles==set(instruments), "each instrument needs a marked dial face and calibrated pointer")
     if "steps" in scene:
-        for step in sequence(scene["steps"],1,12,"guided steps"):
-            words(step.get("title"),2,100,"step title")
-            words(step.get("description"),12,600,"step description")
-            numeric(step.get("phase"),0,1,"step phase")
-            if "cutThrough" in step:numeric(step["cutThrough"],0,1,"step cut-through")
-            if step.get("focus"):require(step["focus"] in ids,"step references an unknown physical part")
+        validate_steps(scene["steps"],ids)
     for child, parent in parents.items():
         chain = {child}
         while parent is not None:

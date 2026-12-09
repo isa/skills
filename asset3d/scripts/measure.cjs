@@ -61,8 +61,18 @@ function measure(scene, plan, {kinematicsOnly=false,partial=false,component=fals
   }
   function separation(as,bs) {
     let distance=Infinity;
-    for(const a of as)for(const b of bs){
-      if(a===b)throw Error('Select different physical meshes');
+    const left=as.map(mesh=>({mesh,box:bounds(mesh)})),right=bs.map(mesh=>({mesh,box:bounds(mesh)}));
+    const candidates=[];
+    for(const lhs of left)for(const rhs of right){
+      if(lhs.mesh===rhs.mesh)throw Error('Select different physical meshes');
+      const x=Math.max(0,lhs.box.min.x-rhs.box.max.x,rhs.box.min.x-lhs.box.max.x);
+      const y=Math.max(0,lhs.box.min.y-rhs.box.max.y,rhs.box.min.y-lhs.box.max.y);
+      const z=Math.max(0,lhs.box.min.z-rhs.box.max.z,rhs.box.min.z-lhs.box.max.z);
+      candidates.push({a:lhs.mesh,b:rhs.mesh,lower:Math.hypot(x,y,z)});
+    }
+    candidates.sort((a,b)=>a.lower-b.lower);
+    for(const {a,b,lower} of candidates){
+      if(lower>=distance)break;
       tree(b.geometry);
       const relative=a.node.matrixWorld.clone().invert().multiply(b.node.matrixWorld);
       const lhs={},rhs={};

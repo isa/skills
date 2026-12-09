@@ -151,7 +151,7 @@ def visuals(author, folder, scene_file, runtime):
         (folder/'capture.html').unlink(missing_ok=True)
         page.unlink(missing_ok=True)
     views=json.loads((folder/'views.json').read_text())
-    images=[folder/'views.jpg']+[folder/(v['id']+'.jpg') for v in views if 'radius' in v]
+    images=[folder/'views.jpg']+[folder/(v['id']+'.jpg') for v in views if v['id'] in ('assembled','phase-b') or 'radius' in v]
     if not all(f.is_file() and f.stat().st_size>500 for f in images):raise ValueError('Incomplete review captures in '+str(folder))
     return views,images
 
@@ -159,6 +159,7 @@ def visuals(author, folder, scene_file, runtime):
 def review_images(author, folder, scene, witness, measures, views, images):
     task={'draft':witness,'subject':scene['title'],'scope':scene['scope'],'sources':scene['sources'],
           'expectations':scene['inspection']['features'],'measurements':measures,'referenceFigures':scene.get('comparisonFigures',[]),
+          'imageOrder':[p.name for p in images],
           'views':[{'id':v['id'],'phase':v['cycle'],'stage':v.get('stage'),'readings':v.get('readings',{})} for v in views]}
     messages=[{'role':'system','content':(SCRIPTS/'visual_prompt.txt').read_text()},
               {'role':'user','content':json.dumps(task,ensure_ascii=False)}]

@@ -22,7 +22,9 @@ for(const d of plan.details||[])shots.push({...d,direction:d.direction||heading,
 await withBrowser(async({send,evaluate,errors,requests})=>{
   await send('Emulation.setDeviceMetricsOverride',{width:840,height:590,deviceScaleFactor:1,mobile:false});
   await send('Page.navigate',{url:pathToFileURL(path.resolve(file)).href});
-  await evaluate("new Promise((res,rej)=>{let n=0;function poll(){if(window.view)res();else if(++n>500)rej(Error('No review canvas'));else setTimeout(poll,50)}poll()})");
+  try{
+    await evaluate("new Promise((res,rej)=>{let n=0;function poll(){if(window.view)res();else if(++n>500)rej(Error('No review canvas'));else setTimeout(poll,50)}poll()})");
+  }catch(error){throw Error([...errors,error.message].join('\n'));}
   const thumbs=[];
   for(const shot of shots){
     await evaluate(`(async()=>{const s=${JSON.stringify(shot)};view.setState({playing:false,cycle:s.cycle,cutThrough:s.cutThrough,explode:s.explode});view.frameRegion(s);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));})()`);

@@ -33,7 +33,7 @@ async function exportAssemblyGLB(s){
     patterns.set(key,tex);return tex;
   }
   function material(piece,finish){
-    const key=JSON.stringify([piece.mat,piece.finish,piece.color,piece.instrument,piece.shape==='dial']);
+    const key=JSON.stringify([piece.mat,piece.finish,piece.color,finish.opacity,piece.instrument,piece.shape==='dial']);
     if(materials.has(key))return materials.get(key);
     let m;
     if(piece.shape==='dial'){

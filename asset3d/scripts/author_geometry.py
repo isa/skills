@@ -32,9 +32,9 @@ def author_format(stage):
         def numbers(count):
             return {"type":"array","items":{"type":"number"},"minItems":count,"maxItems":count}
         properties={"id":{"type":"string"},"material":{"type":"string"},"color":{"type":"string"},
-                    "side":numbers(3),"stations":{"type":"array","items":numbers(5),"minItems":2}}
+                    "side":numbers(3),"stations":{"type":"array","items":numbers(5),"minItems":2,"maxItems":32}}
         feature={"type":"object","properties":properties,"required":list(properties),"additionalProperties":False}
-        fields={"features":{"type":"array","items":feature,"minItems":1}}
+        fields={"features":{"type":"array","items":feature,"minItems":1,"maxItems":32}}
     elif stage.startswith("construct-") or stage in ("dimensioned-layout-program","amend-layout-program"):
         fields={"code":{"type":"string"}}
     elif stage=="source-questions":
@@ -49,13 +49,15 @@ def author_format(stage):
         "type":"object","properties":fields,"required":list(fields),"additionalProperties":False}}}
 
 
-def ask(author, stage, instructions, task, budget, images=(), check=None):
+def ask(author, stage, instructions, task, budget, images=(), check=None, response_format=None):
     """Cache reproducible author replies without persisting credentials or image data."""
     inputs = [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in images]
-    key = fingerprint([author.provider,author.model,author.base,stage,instructions,task,inputs])
+    identity=[author.provider,author.model,author.base,stage,instructions,task,inputs]
+    if response_format is not None:identity.append(response_format)
+    key = fingerprint(identity)
     folder = author.work / 'geometry-author' / key
     with file_lock(folder/'author.lock'):
-        return answer_request(author,stage,instructions,task,budget,images,check,inputs,key,folder)
+        return answer_request(author,stage,instructions,task,budget,images,check,inputs,key,folder,response_format)
 
 
 def patch_program(author,stage,program,error,task,folder):
@@ -112,8 +114,10 @@ def patch_program(author,stage,program,error,task,folder):
     return None
 
 
-def answer_request(author,stage,instructions,task,budget,images,check,inputs,key,folder):
+def answer_request(author,stage,instructions,task,budget,images,check,inputs,key,folder,response_format=None):
     request = {'stage':stage,'provider':author.provider,'model':author.model,'system':instructions,'input':task,'figures':inputs}
+    reply_format=response_format or author_format(stage)
+    if response_format is not None:request['responseFormat']=response_format
     store(folder/'request.json', request)
     target = folder/'accepted.json'
     messages=[{'role':'system','content':instructions},{'role':'user','content':json.dumps(task,ensure_ascii=False)}]
@@ -134,7 +138,7 @@ def answer_request(author,stage,instructions,task,budget,images,check,inputs,key
                 archived=json.loads(saved.read_text())
                 raw,cut=archived['text'],archived['truncated']
             else:
-                raw,cut=author.complete(stage,messages,author_format(stage),budget,images)
+                raw,cut=author.complete(stage,messages,reply_format,budget,images)
         except ValueError as error:
             detail=str(error).lower()
             if not images or author.provider=='host' or not any(w in detail for w in ('image','vision','multimodal','mmproj')):raise
@@ -143,7 +147,7 @@ def answer_request(author,stage,instructions,task,budget,images,check,inputs,key
                 {'role':'user','content':json.dumps({'stage':stage,'question':task.get('subject')})}],{'type':'json_object'},1600,images)
             messages[-1]={**messages[-1],'content':messages[-1]['content']+'\nSource image observations: '+description}
             images=()
-            raw,cut=author.complete(stage,messages,author_format(stage),budget)
+            raw,cut=author.complete(stage,messages,reply_format,budget)
         original={'provider':author.provider,'model':author.model,'text':raw,'truncated':cut}
         store(folder/('reply-'+str(i)+'.json'),original)
         store(folder/'responses'/(fingerprint(original)+'.json'),original)
@@ -177,7 +181,7 @@ def answer_request(author,stage,instructions,task,budget,images,check,inputs,key
 
 
 def source_data(reference):
-    return {k:v for k,v in reference.items() if k not in ('rig','figures','inspection','geometryAuthorship','resumeLayout','resumeGroups')}
+    return {k:v for k,v in reference.items() if k not in ('rig','figures','inspection','geometryAuthorship','resumeLayout','resumeGroups','resumeComponents')}
 
 
 def retains_sources(original, current):
@@ -271,7 +275,8 @@ def layout(author,subject,reference,base,feedback=None):
         if len(ids)!=len(set(ids)) or not 2<=len(ids)<=40 or len(groups)!=len(set(groups)) or not 1<=len(groups)<=10:raise ValueError('Provide unique physical parts and coherent authoring groups')
         if set(groups)!={p['group'] for p in value['parts']}:raise ValueError('Assign each part to a listed group')
         if any(any(p.get('rot',[])) for p in value['parts']):raise ValueError('Use world-aligned rest frames for all parts and orient the geometry locally')
-        from validate import vector,words
+        from validate import vector,words,validate_steps
+        if 'steps' in value:validate_steps(value['steps'],ids)
         moves=set()
         names=set()
         for p in value['parts']:
@@ -357,13 +362,16 @@ def compile_group(drawing, group_id, program, inspection=None, construction_vers
     return group
 
 
-def group_checkpoint(author,reference,group,receipt):
+def group_checkpoint(author,reference,group,receipt,component=None):
     if not isinstance(receipt,str) or not re.fullmatch('[0-9a-f]{64}',receipt):
         raise ValueError('A geometry group checkpoint needs a local receipt ID')
     folder=author.work/'geometry-author'/receipt
     request=json.loads((folder/'request.json').read_text())
-    if request.get('model')!=author.model or request.get('provider')!=author.provider or request.get('stage')!='construct-'+group:
+    stage='construct-'+group+('-component' if component is not None else '')
+    if request.get('model')!=author.model or request.get('provider')!=author.provider or request.get('stage')!=stage:
         raise ValueError('Resume '+group+' using its construction receipt from the selected model')
+    if component is not None and set(request.get('input',{}).get('component',{}).get('parts',[]))!=set(component):
+        raise ValueError('The component receipt belongs to different physical parts')
     evidence=request.get('input',{}).get('source',{}).get('sources')
     if not retains_sources(evidence,reference['sources']):raise ValueError(group+' checkpoint uses different source documents')
     program=json.loads((folder/'accepted.json').read_text())
@@ -411,7 +419,15 @@ def write_components(author, subject, reference, drawing, group, assignments, fi
                          for p in drawing['parts'] if p['id'] in component_ids]}
         def check(reply):
             compile_group(local_drawing, group, reply['code'], reference['inspection'])
-        if item.get('method')=='profiles':
+        if item.get('componentReceipt'):
+            saved=group_checkpoint(author,reference,group,item['componentReceipt'],component_ids)
+            try:
+                check(saved)
+                answer,receipt=saved,saved['receipt']
+            except (ValueError,KeyError,TypeError) as error:
+                task.update(previousCode=saved['code'],finding=str(error))
+                answer,receipt=ask(author,'construct-'+group+'-component',instructions,task,3600,check=check)
+        elif item.get('method')=='profiles':
             answer,receipt=write_profiles(author,local_drawing,group,item['parts'],task,check)
         else:
             try:
@@ -464,11 +480,75 @@ def write_profiles(author,drawing,group,part_ids,task,check):
       'swept through its own list of [x,y,z,halfWidth,halfDepth] sections. All five numbers are source-unit lengths. '
       'The registered part pivot is the origin and the supplied landmarks already use this local source-unit frame. '
       'Use a three-number side vector across the first radius. Use real thickness, actual supports, semantic material '
-      'keys and a six-digit hex color. Preserve measured interfaces and the visible profile in each view.')
+      'keys and a six-digit hex color. Place stations at actual changes in contour. Keep straight spans to their two ends. '
+      'Preserve measured interfaces and the visible profile in each view.')
     def validate(value):check({'code':profile_program(name,value)})
-    answer,key=ask(author,'dimensioned-profile-drawing',instructions,
-                   {**task,'part':name,'sourceUnit':drawing['unitScale'].get('sourceUnit'),'localLandmarks':points},2800,check=validate)
-    return {'code':profile_program(name,answer)},key
+    task={**task,'part':name,'sourceUnit':drawing['unitScale'].get('sourceUnit'),'localLandmarks':points}
+    try:
+        answer,key=ask(author,'dimensioned-profile-drawing',instructions,task,2800,check=validate)
+        return {'code':profile_program(name,answer)},key
+    except (ValueError,KeyError,TypeError) as error:
+        return write_fitted_profiles(author,name,task,str(error),check)
+
+
+def write_fitted_profiles(author,name,task,finding,check):
+    """Let one author specify shared joints once and draw each physical member separately."""
+    from validate import MATERIALS
+    points=dict(task['localLandmarks'])
+    points[name]=[0,0,0]
+    def register(value):
+        joints=dict(points)
+        for joint in value['joints']:
+            key,pos=joint['id'],joint['at']
+            if not isinstance(key,str) or key in joints or not isinstance(pos,list) or len(pos)!=3 or not all(type(x) in (int,float) for x in pos):
+                raise ValueError('Name each new joint once and give its three local source-unit coordinates')
+            joints[key]=pos
+        features=value['members']
+        if not 1<=len(features)<=32 or len({f['id'] for f in features})!=len(features):
+            raise ValueError('Give each physical member a distinct name')
+        for f in features:
+            if f['start'] not in joints or f['end'] not in joints or joints[f['start']]==joints[f['end']]:
+                raise ValueError(f['id']+' needs two distinct registered contacts')
+            if f['material'] not in MATERIALS or not re.fullmatch(r'#[0-9a-fA-F]{6}',f['color']):
+                raise ValueError('Give '+f['id']+' a semantic material and a hex color')
+        return joints
+    plan,key=ask(author,'register-profile-members',
+        'Lay out this component in physical source units. Return {joints:[{id,at:[x,y,z]}],members:[{id,start,end,side:[x,y,z],material,color}]}. '
+        'Use the existing named contacts where available. Declare any additional real junction once. Members sharing a seat use its same name. '
+        'Each member is a solid drawn between its two ends, with its transverse width along side. Use the supplied evidence and include every required feature.',
+        {**task,'currentFinding':finding,'availableMaterials':sorted(MATERIALS)},1500,check=register)
+    joints=register(plan)
+    def row(n):return {'type':'array','items':{'type':'number'},'minItems':n,'maxItems':n}
+    fields={'startRadii':row(2),'interior':{'type':'array','items':row(5),'maxItems':16},'endRadii':row(2)}
+    schema={'type':'json_schema','json_schema':{'name':'fitted_member','schema':{
+        'type':'object','properties':fields,'required':list(fields),'additionalProperties':False}}}
+    features=[]
+    receipts=[]
+    for f in plan['members']:
+        a,b=joints[f['start']],joints[f['end']]
+        def feature(table):
+            stations=[a+table['startRadii'],*table['interior'],b+table['endRadii']]
+            if any(s[:3]==t[:3] for s,t in zip(stations,stations[1:])):raise ValueError('Each interior station must be distinct from its neighbours and both ends')
+            out={**f,'stations':stations}
+            profile_program(name,{'features':[out]})
+            return out
+        table,receipt=ask(author,'draw-fitted-member',
+            'Draw only the named member between the two supplied contacts in one local source-unit frame. Choose the two cross-sectional half-radii at each end. '
+            'Inside, add [x,y,z,halfWidth,halfDepth] only at changes of shape or direction. A straight constant section has an empty interior. '
+            'Do not repeat either endpoint. Match the source section and curvature over the full length.',
+            {'subject':task['subject'],'part':name,'member':f,'sourceUnit':task['sourceUnit'],'start':a,'end':b,
+             'evidence':task['source'],'finding':finding},650,check=feature,response_format=schema)
+        features.append(feature(table))
+        receipts.append(receipt)
+    program={'code':profile_program(name,{'features':features})}
+    check(program)
+    entry={'stage':'construct-'+task['group']+'-component','provider':author.provider,'model':author.model,
+           'input':{'component':{'parts':[name]},'source':{'sources':task['source']['sources']},'jointReceipt':key,'memberReceipts':receipts}}
+    receipt=fingerprint([entry,program])
+    folder=author.work/'geometry-author'/receipt
+    store(folder/'request.json',entry)
+    store(folder/'accepted.json',program)
+    return program,receipt
 
 
 def combine(drawing,groups):
@@ -533,6 +613,10 @@ def construct(author,subject,ref,base,verify,prior=None,findings=None,review_ima
             update=bool(correction and name in correction['groups'])
             try:
                 notes={'diagnosis':correction,'measured':findings} if correction else None
+                assignments=ref.get('resumeComponents',{}).get(name)
+                if assignments and not last and not findings:
+                    program,compiled=write_components(author,subject,ref,drawing,name,assignments)
+                    return name,program,compiled,None
                 if last and not update:
                     try:return name,last,compile_group(drawing,name,last['code'],ref['inspection']),None
                     except (ValueError,KeyError,TypeError) as checkpoint_error:
