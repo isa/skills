@@ -21,23 +21,43 @@ await withBrowser(async({send,evaluate,errors,requests})=>{
     const shot=await send('Page.captureScreenshot',{format:'png',fromSurface:true});
     const bytes=Buffer.from(shot.data,'base64');await writeFile(path.join(destination,name+'.png'),bytes);return bytes;
   }
+  await send('Page.addScriptToEvaluateOnNewDocument',{source:`
+    Object.defineProperty(window,'Asset3D',{configurable:true,set(api){
+      Object.defineProperty(window,'Asset3D',{value:{...api,mount(...args){return window.__reviewViewer=api.mount(...args);}}});
+    }});`});
   await send('Emulation.setDeviceMetricsOverride',{width:1320,height:840,deviceScaleFactor:1,mobile:false});
   await send('Page.navigate',{url:pathToFileURL(path.resolve(file)).href});
   await until("document.querySelector('#view')?.dataset.ready==='true'");
-  await act('play');const assembled=await capture('assembled');
+  if(await evaluate("__reviewViewer.getState().playing"))await act('play');
+  const assembled=await capture('assembled');
   assert(await evaluate("document.getElementById('play-label').textContent==='Play'"),'Pause did not update the visible control');
   await act('speed','0.5','change');await act('pan');
   assert(await evaluate("document.getElementById('speed').value==='0.5'&&document.getElementById('pan').getAttribute('aria-pressed')==='true'"),'Playback speed or pan control failed');
   await act('speed','1','change');await act('orbit');
-  const crop=await evaluate("(()=>{const r=document.getElementById('view').getBoundingClientRect();return {x:r.x+.18*r.width,y:r.y+.18*r.height,width:.64*r.width,height:.60*r.height,scale:1};})()");
+  const crop=await evaluate("(()=>{const r=document.getElementById('view').getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,scale:1};})()");
   const modelPixels=async()=> (await send('Page.captureScreenshot',{format:'png',clip:crop})).data;
   const rest=await modelPixels();
   await act('cut','85','input');assert(!assembled.equals(await capture('section')),'Section did not change output');
   assert(rest!==await modelPixels(),'Section did not expose different model pixels');
-  await act('explode','100','input');await capture('exploded');
-  await act('play');const initialMotion=await modelPixels();let animated=false;
-  for(let i=0;i<5&&!animated;i++){await sleep(370);animated=await modelPixels()!==initialMotion;}
-  assert(animated,'The running mechanism did not move');await act('play');
+  await act('cut','0','input');await act('explode','100','input');await capture('exploded');
+  await act('explode','0','input');
+  const phases=await evaluate("JSON.parse(document.getElementById('scene-data').textContent).inspection?.phases||[0,.33]");
+  const seek=async t=>{
+    await evaluate(`__reviewViewer.setState({playing:false,cycle:${t}});new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
+    return modelPixels();
+  };
+  let animated=false;
+  for(const section of [0,82]){
+    await act('cut',String(section),'input');
+    const initial=await seek(phases[0]);
+    for(const t of [phases[1],.125,.25,.375,.5,.625,.75,.875]){
+      if(await seek(t)!==initial){animated=true;break;}
+    }
+    if(animated)break;
+  }
+  assert(animated,'No visible motion in the sampled assembled or sectioned poses');
+  await seek(0);await act('play');await sleep(220);
+  assert(await evaluate("__reviewViewer.getState().cycle>0"),'The playback clock did not advance');await act('play');
   await act('reset');
   const ids=await evaluate("Array.from(document.querySelectorAll('#parts option'),o=>o.value).filter(Boolean)");
   for(const id of ids){

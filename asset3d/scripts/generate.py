@@ -19,8 +19,9 @@ from urllib import parse
 
 sys.dont_write_bytecode = True
 from interchange import exchange_files, file_lock
-from providers import PROVIDERS, HostReplyNeeded, choose_author, endpoint_url
-from assemblies import build_assembly
+from providers import PROVIDERS, Author, HostReplyNeeded, choose_author, endpoint_url
+import gauntlet
+import author_geometry
 from validate import validate, validate_brief, physical_identity, validate_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,15 +29,17 @@ ASSETS = ROOT / "assets"
 SCRIPTS = ROOT / "scripts"
 
 
-class GenerationError(Exception):
+class GenerationError(RuntimeError):
     pass
 
 
 def response_format(system_file):
     string = {"type":"string"}
-    if system_file=="rig_prompt.txt":
-        item = {"type":"object", "properties":{"id":string,"name":string,"why":string,
-                "pieces":{"type":"array","items":{"type":"object","additionalProperties":True}}},
+    if system_file in ("rig_prompt.txt","labels.txt"):
+        fields = {"id":string,"name":string,"why":string}
+        if system_file=="rig_prompt.txt":
+            fields["pieces"]={"type":"array","items":{"type":"object","additionalProperties":True}}
+        item = {"type":"object", "properties":fields,
                 "required":["id","name","why"],"additionalProperties":False}
         fields = {"summary":string,"parts":{"type":"array","items":item}}
     elif system_file=="review.txt":
@@ -56,6 +59,15 @@ def response_format(system_file):
 def design(author, system_file, task, check, budget):
     system_prompt = (SCRIPTS / system_file).read_text()
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": task}]
+    key=gauntlet.digest([author.provider,author.base,author.model,messages,response_format(system_file)])
+    memo=cache_dir()/"authoring"/(key+".json")
+    if memo.is_file():
+        value=json.loads(memo.read_text(encoding="utf-8"))
+        try:
+            check(value)
+            return value
+        except (ValueError,KeyError,TypeError,OverflowError):
+            pass
     for attempt in range(3):
         content, truncated = author.complete(system_file, messages, response_format(system_file), budget)
         try:
@@ -67,6 +79,7 @@ def design(author, system_file, task, check, budget):
             if not isinstance(obj, dict):
                 raise ValueError("Return a JSON object.")
             check(obj)
+            gauntlet.write_json(memo,obj)
             return obj
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             if attempt == 2:
@@ -85,9 +98,9 @@ def verify_assembly(scene):
 
 def fingerprint():
     digest = hashlib.sha256()
-    for name in ("brief.txt", "scene_prompt.txt", "review.txt", "repair.txt", "rig_prompt.txt", "assemblies.py", "validate.py", "generate.py", "providers.py"):
+    for name in ("brief.txt", "scene_prompt.txt", "review.txt", "repair.txt", "rig_prompt.txt", "labels.txt", "assemblies.py", "validate.py", "generate.py", "providers.py", "inspection.py", "gauntlet.py", "visual_prompt.txt", "author_geometry.py", "layout-program.txt", "layout-cad.js", "compile-layout.cjs", "evaluate-program.cjs", "program.txt", "evidence-plan.txt", "plan-audit.txt", "reference_evidence.py", "author-vm.cjs", "cad.js", "compile-group.cjs"):
         digest.update((SCRIPTS / name).read_bytes())
-    for path in (SCRIPTS / "references.json", SCRIPTS / "microscope.json", ASSETS / "motion.js", ASSETS / "geometry.js", ASSETS / "check.cjs"):
+    for path in (SCRIPTS / "references.json", SCRIPTS / "microscope.json", ASSETS / "motion.js", ASSETS / "geometry.js", ASSETS / "check.cjs", SCRIPTS.parent / "references" / "inspection.md"):
         digest.update(path.read_bytes())
     return digest.hexdigest()
 
@@ -130,7 +143,7 @@ def apply_edits(scene, report):
         if not path.startswith("/") or op not in ("add", "replace", "remove"):
             raise ValueError("Each edit needs a JSON Pointer path and a supported op.")
         keys = [k.replace("~1", "/").replace("~0", "~") for k in path[1:].split("/")]
-        if keys[0] not in ("parts", "checks", "stages", "period","drives","finishes","palette"):
+        if keys[0] not in ("parts", "checks", "stages", "period","drives","tracks","instruments","finishes","palette","view","playback"):
             raise ValueError("Edits must target scene geometry, checks or operating stages.")
         target = draft
         for key in keys[:-1]:
@@ -156,59 +169,10 @@ def apply_edits(scene, report):
     return draft
 
 
-def disassembly_lanes(candidate):
-    # Exploded distances are display-only. Keep authored valid lanes and assign
-    # any coincident or anchored parts a reproducible separate lane.
-    used = set()
-    for i, part in enumerate(candidate.get("parts", [])):
-        v = part.get("explode")
-        if not (isinstance(v, list) and len(v) == 3 and all(type(n) in (int,float) for n in v)):
-            continue
-        if tuple(v) in used or sum(x*x for x in v) <= .01:
-            a = i*2.3999632297
-            v = [round(1.45*math.cos(a), 3), round(.21*(i%7-3), 3), round(1.45*math.sin(a), 3)]
-            while tuple(v) in used:
-                v[1] += .12
-            part["explode"] = v
-        used.add(tuple(v))
-
-
-def custom_scene(author, task, inspect):
-    candidate = design(author, "scene_prompt.txt", task, validate_container, 12000)
-    for attempt in range(6):
-        disassembly_lanes(candidate)
-        try:
-            validate(candidate)
-            seated = subprocess.run(["node",str(ASSETS/"check.cjs"),"--seat"], input=json.dumps(candidate),text=True,capture_output=True,timeout=45)
-            if seated.returncode:
-                raise ValueError(seated.stderr.strip()[:600])
-            candidate = json.loads(seated.stdout)
-            inspect(candidate)
-            return candidate
-        except (ValueError, KeyError, TypeError, IndexError) as exc:
-            issue = str(exc)
-            if attempt == 5:
-                raise GenerationError("Custom scene could not pass its physical review: " + issue) from exc
-            print("Correcting the scene: " + issue, file=sys.stderr)
-        request_data = json.dumps({"design": json.loads(task), "error": issue, "scene": candidate}, ensure_ascii=False)
-        def test_edits(report):
-            try:
-                apply_edits(candidate, report)
-            except (KeyError, TypeError, IndexError) as exc:
-                raise ValueError("Invalid edit path: " + str(exc)) from exc
-        patch = design(author, "repair.txt", request_data, test_edits, 4800)
-        candidate = apply_edits(candidate, patch)
-
-
-def validate_container(value):
-    if not isinstance(value, dict) or not isinstance(value.get("parts"), list):
-        raise ValueError("Return a complete scene with a parts list.")
-
-
 def review_assembly(author,prompt,reference,candidate):
     verify_assembly(candidate)
     evidence=json.dumps({"request":prompt,"reference":{k:v for k,v in reference.items() if k!="rig"},
-                         "scene":candidate},ensure_ascii=False)
+                         "scene":gauntlet.compact_meshes(candidate)},ensure_ascii=False)
     expected={p["id"]:len(p["pieces"]) for p in candidate["parts"]}
     def check(report):
         if type(report.get("approved")) is not bool:
@@ -236,16 +200,21 @@ def reference_rig(author, subject, ref):
         compact = {k:v for k,v in spec.items() if k!="pieces"}
         if "pieces" in spec:
             compact["fixedGeometry"] = True
+            compact["pieceCount"] = len(spec["pieces"])
         request_parts.append(compact)
-    task = json.dumps({"subject":subject, "facts":ref["facts"], "parts":request_parts,
-                       "stages":rig["stages"], "finishes":rig.get("finishes",{}), "geometryGrammar":(SCRIPTS/"scene_prompt.txt").read_text().split("Piece fields:",1)[1].split("Motion:",1)[0]})
+    labels_only = all("pieces" in spec for spec in specs)
+    assignment = {"subject":subject, "facts":ref["facts"], "parts":request_parts,
+                  "stages":rig["stages"], "inspection":ref.get("inspection")}
+    if not labels_only:
+        assignment.update(finishes=rig.get("finishes",{}), geometryGrammar=(SCRIPTS/"scene_prompt.txt").read_text().split("Piece fields:",1)[1].split("Motion:",1)[0])
+    task = json.dumps(assignment)
     def assemble(response):
         if not ref.get("summary") and (not isinstance(response.get("summary"),str) or len(response["summary"].strip())<15):
             raise ValueError("Explain the operating mechanism in two short sentences.")
         replies = {p["id"]:p for p in response["parts"]}
         if set(replies)!={p["id"] for p in specs} or len(replies)!=len(response["parts"]):
             raise ValueError("Supply one record per source part id.")
-        scene = {k:copy.deepcopy(v) for k,v in rig.items() if k!="parts"}
+        scene = {k:copy.deepcopy(rig[k]) for k in ("period","stages","checks","drives","tracks","instruments","finishes","palette","playback") if k in rig}
         scene["parts"] = []
         for part in specs:
             reply = replies[part["id"]]
@@ -257,30 +226,45 @@ def reference_rig(author, subject, ref):
         scene["summary"] = ref.get("summary") or response["summary"]
         verify_assembly(scene)
         return scene
-    reply = design(author,"rig_prompt.txt",task,assemble,10000)
+    reply = design(author,"labels.txt" if labels_only else "rig_prompt.txt",task,assemble,10000)
     return assemble(reply)
 
 
-def make_scene(prompt, author, reference):
-    brief = design(author, "brief.txt", prompt, validate_brief, 1200)
-    if reference:
-        brief["family"] = "custom"
-    if brief["family"] == "custom":
-        if not reference:
-            raise GenerationError("This subject needs a reference. Supply --reference with the geometry, operating facts, scope and source links for this object.")
-        task = json.dumps({"request": prompt, "design": brief["design"], "finish": brief["finish"], "reference": reference}, ensure_ascii=False)
-        def review_candidate(candidate):
-            review_assembly(author,prompt,reference,candidate)
-        if "rig" in reference:
-            assembly = reference_rig(author,prompt,reference)
-            review_candidate(assembly)
-        else:
-            assembly = custom_scene(author, task, review_candidate)
-        assembly["title"] = brief["title"]
-        assembly.update({k: reference[k] for k in ("sources", "scope")})
+def make_scene(prompt, author, reference, reference_dir=None):
+    brief_task = json.dumps({"request":prompt,"scope":reference.get("scope"),"sourceFacts":reference.get("facts")},ensure_ascii=False) if reference else prompt
+    brief = design(author, "brief.txt", brief_task, validate_brief, 1200)
+    directory=reference_dir or Path.cwd()
+    if not reference:
+        seed=json.loads((SCRIPTS/"references.json").read_text()).get(brief["family"],{})
+        reference=gauntlet.obtain_reference(author,prompt,seed)
+    reference=dict(reference)
+    if "rig" not in reference:
+        questions,query_key=author_geometry.questions(author,prompt)
+        excerpts,source_key=author_geometry.read_sources(author,prompt,reference)
+        reference.update(sourceQuestions=questions,sourceExcerpts=excerpts,researchReceipts=[q for q in (query_key,source_key) if q])
+
+    if not reference.get("inspection"):
+        evidence,receipt=author_geometry.plan(author,prompt,reference,directory)
+        reference.update(evidence)
+        reference["planReceipt"]=receipt
+    reference["inspection"]=gauntlet.reference_plan(reference)
+    if "rig" in reference:
+        assembly=reference_rig(author,prompt,reference)
+        assembly["authorship"]={"mode":"supplied-rig","model":author.model,"provider":author.provider,
+                                "fixedParts":[p["id"] for p in reference["rig"]["parts"] if "pieces" in p]}
     else:
-        assembly = build_assembly(brief["family"])
-        assembly.update(json.loads((SCRIPTS / "references.json").read_text())[brief["family"]])
+        assembly=author_geometry.construct(author,prompt,reference,directory,verify_assembly)
+    for attempt in range(4):
+        try:
+            review_assembly(author,prompt,reference,assembly)
+            break
+        except ValueError as error:
+            if "rig" in reference or attempt==3:raise
+            assembly=author_geometry.repair(author,assembly,[{"physicalInventory":str(error)}],verify_assembly)
+    assembly["inspection"]=reference["inspection"]
+    assembly["title"]=brief["title"]
+    assembly.update({k:reference[k] for k in ("sources","scope")})
+    gauntlet.reference_figures(reference,directory,assembly,author.work)
     assembly.update({k: brief[k] for k in ("finish", "family")})
     assembly["model"] = author.model
     assembly["format"] = "asset3d.scene"
@@ -304,6 +288,8 @@ def make_scene(prompt, author, reference):
         if key not in actual_palette or not isinstance(color,str) or not re.fullmatch(r"#[0-9a-fA-F]{6}",color):
             raise GenerationError(f"Invalid reference finish {key}. Use a semantic material and a #RRGGBB color.")
         actual_palette[key]=color
+    if "inspection" in assembly and "direction" in assembly["inspection"]:
+        assembly["view"]["cameraDirection"]=assembly["inspection"]["direction"]
     verify_assembly(assembly)
     return assembly
 
@@ -344,6 +330,8 @@ def embed_kit(scene, stem="model", exports=None):
         "toon-style.json":json.dumps(scene["view"].get("style",factory_style()),indent=2).encode(),
         "embed.html":render(scene,"embed.html",scene_file=name),"EMBEDDING.md":(ASSETS/"embedding.md").read_bytes()
     }
+    if scene.get("construction"):
+        files["geometry-author.json"]=json.dumps({"authorship":scene["authorship"],**scene["construction"]},ensure_ascii=False,indent=2).encode()
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer,"w") as archive:
         for name, body in files.items():
@@ -439,10 +427,10 @@ def run():
         save_json(default_style_path(),preset)
         print(default_style_path())
         return
-    if args.scene and (args.subject or args.reference) or not args.scene and not args.subject:
+    if args.scene and args.subject or not args.scene and not args.subject:
         parser.error("Supply an object description or --scene scene.json")
     if args.scene:
-        scene=json.loads(args.scene.read_text())
+        scene=json.loads(args.scene.read_text(encoding="utf-8"))
         if scene.get("format")!="asset3d.scene" or scene.get("version")!=1:
             raise GenerationError("Expected an Asset3D scene, version 1.")
     else:
@@ -457,7 +445,38 @@ def run():
     else:
         preset=factory_style()
     scene["view"]["style"]=read_style(preset)
-    deliver(scene,args)
+    reference=json.loads(args.reference.read_text(encoding="utf-8")) if args.reference else {}
+    if args.scene and reference.get("inspection"):
+        scene["inspection"]=reference["inspection"]
+        scene["sources"]=reference.get("sources",scene.get("sources",[]))
+        if "scope" in reference:scene["scope"]=reference["scope"]
+    # A reviewed native file can be reopened offline, even on a different provider.
+    author=(Author("host","host","",cache_dir()) if args.scene and scene.get("inspectionReview") and not args.provider
+            else selected_author(args))
+    if not scene.get("inspection"):
+        evidence=gauntlet.obtain_reference(author,args.subject or scene["title"],reference or {
+            "facts":scene.get("summary",""),"scope":scene.get("scope",""),"sources":scene.get("sources",[])}, scene)
+        if not evidence.get("inspection"):
+            planned,_=author_geometry.plan(author,args.subject or scene["title"],evidence,args.reference.resolve().parent if args.reference else Path.cwd())
+            evidence.update(planned)
+        scene["inspection"]=gauntlet.reference_plan(evidence)
+        scene["sources"]=evidence["sources"]
+        scene["scope"]=evidence["scope"]
+        reference=evidence
+    def recheck(draft):
+        review_assembly(author,scene["title"],reference or {"scope":scene["scope"],"sources":scene["sources"]},draft)
+    if not scene.get("physicalInventory"):
+        recheck(scene)
+    fixed={p["id"]:p["pieces"] for p in reference.get("rig",{}).get("parts",[]) if "pieces" in p}
+    figures=gauntlet.reference_figures(reference,args.reference.resolve().parent if args.reference else Path.cwd(),scene,author.work)
+    inspected=gauntlet.review(scene,author,runtime_text(),design,apply_edits,verify_assembly,recheck,fixed,figures)
+    deliver(inspected,args)
+
+
+def selected_author(args):
+    profile=config_directory()/"provider.json"
+    settings=json.loads(profile.read_text(encoding="utf-8")) if profile.is_file() else {}
+    return choose_author(args.provider,args.model,args.base_url,settings,cache_dir())
 
 
 def generate_subject(args):
@@ -465,24 +484,19 @@ def generate_subject(args):
     if args.reference:
         reference = json.loads(args.reference.read_text())
         if not (isinstance(reference.get("facts"), str) and len(reference["facts"]) >= 30 and isinstance(reference.get("scope"), str) and reference["scope"].strip() and reference.get("sources")):
-            raise GenerationError("Reference notes need facts, scope, and a sources list with title and URL.")
-        for src in reference["sources"]:
-            u = parse.urlsplit(src["url"])
-            if not src["title"].strip() or u.scheme not in ("https", "http") or not u.hostname:
-                raise GenerationError("Each reference must have a title and an http(s) source URL.")
+            raise GenerationError("Reference notes need facts, scope and cited documents.")
+        gauntlet.validate_sources(reference["sources"])
     prompt = unicodedata.normalize("NFC", " ".join(args.subject.split()))
     if not 1 <= len(prompt) <= 3000:
         raise GenerationError("Supply an object description of 1–3000 characters.")
-    profile = config_directory() / "provider.json"
-    settings = json.loads(profile.read_text(encoding="utf-8")) if profile.is_file() else {}
-    author = choose_author(args.provider, args.model, args.base_url, settings, cache_dir())
+    author=selected_author(args)
     request_key = hashlib.sha256(json.dumps([author.provider, author.model, author.base, prompt, fingerprint()]).encode()).hexdigest()
-    default = cache_dir() / (request_key + ".json")
+    default = cache_dir() / "drafts" / (request_key + ".json")
     ref_key = hashlib.sha256(json.dumps([request_key,reference],sort_keys=True).encode()).hexdigest()
-    saved = cache_dir() / (ref_key + ".json") if reference else default
+    saved = cache_dir() / "drafts" / (ref_key + ".json") if reference else default
     if not saved.exists():
         print(f"Designing with {author.provider} ({author.model})", file=sys.stderr)
-        scene = make_scene(prompt, author, reference)
+        scene = make_scene(prompt, author, reference, args.reference.resolve().parent if args.reference else Path.cwd())
         publish_new(saved, json.dumps(scene, allow_nan=False).encode())
     scene = json.loads(saved.read_text())
     verify_assembly(scene)
@@ -492,6 +506,9 @@ def generate_subject(args):
 
 
 def deliver(scene,args):
+    if scene.get("authorship",{}).get("mode")=="model-programs":
+        from runpy import run_path
+        run_path(str(SCRIPTS/"check-authorship.py"))["replay"](scene)
     slug = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD",scene["title"]).encode("ascii","ignore").decode().lower()).strip("-")[:80] or "assembly"
     requested=args.out or Path("outputs")/(slug+".html")
     if requested.suffix.lower()!=".html":raise GenerationError("The output path must end in .html.")
@@ -530,5 +547,5 @@ if __name__ == "__main__":
     except HostReplyNeeded as exc:
         print("asset3d: " + str(exc), file=sys.stderr)
         sys.exit(3)
-    except (GenerationError, OSError, ValueError, KeyError) as exc:
+    except (GenerationError, OSError, ValueError, LookupError) as exc:
         sys.exit("asset3d: " + str(exc))

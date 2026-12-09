@@ -11,7 +11,7 @@ for(const p of scene.parts){
   const frame=rig.frames.get(p.id);
   const meshes=p.pieces.map((piece,i)=>{
     const g=shapes.geometry(piece),node=new T.Object3D();
-    const update=motion.actuator(node,piece,scene.instruments,scene.drives);
+    const update=motion.actuator(node,piece,scene.instruments,scene.drives,scene.tracks);
     g.computeBoundingBox();frame.add(node);
     const key=p.id+':'+i;
     const glNode=doc.nodes.find(n=>n.extras?.asset3d_part===p.id&&n.extras.asset3d_piece===i);
@@ -36,7 +36,7 @@ for(const sample of samples){
   // A non-integral duration is sampled at the actual end key when rounded for a DCC timeline.
   const phase=!exploded&&sample.frame===end?cycles:t;
   rig.tick(phase);
-  for(const meshes of parts.values())for(const m of meshes)if(m.update)m.update(phase);
+  for(const meshes of parts.values())for(const m of meshes)if(m.update)m.update(motion.sceneTime(scene,phase));
   rig.root.updateMatrixWorld(true);
   const bounds={};
   for(const p of scene.parts){

@@ -4,6 +4,7 @@ const AssemblyMotion = (() => {
   const tau = Math.PI * 2;
   const radians = Math.PI / 180;
   const fraction = n => n - Math.floor(n);
+  const sceneTime=(scene,t)=>scene.playback==='once'?Math.min(1-Number.EPSILON,Math.max(0,t)):t;
   const axes = {x:new T.Vector3(1,0,0), y:new T.Vector3(0,1,0), z:new T.Vector3(0,0,1)};
   const offset = new T.Vector3();
   const axis = new T.Vector3();
@@ -21,7 +22,23 @@ const AssemblyMotion = (() => {
     }
     return samples[samples.length-1][1];
   }
-  function actuator(node, spec, instruments={}, drives={}) {
+  const trackPaths=new WeakMap();
+  function pathSampler(track){
+    if(trackPaths.has(track))return trackPaths.get(track);
+    const pts=track.points.map(p=>new T.Vector3(...p));
+    if(pts[0].distanceToSquared(pts[pts.length-1])>1e-16)pts.push(pts[0]);
+    const lengths=[0];
+    for(let i=1;i<pts.length;i++)lengths.push(lengths[i-1]+pts[i].distanceTo(pts[i-1]));
+    const total=lengths[lengths.length-1];
+    function sample(u,out){
+      const distance=fraction(u)*total;
+      let lo=0,hi=lengths.length-1;
+      while(hi-lo>1){const mid=(lo+hi)>>1;if(lengths[mid]<=distance)lo=mid;else hi=mid;}
+      return out.lerpVectors(pts[lo],pts[hi],(distance-lengths[lo])/(lengths[hi]-lengths[lo]));
+    }
+    trackPaths.set(track,sample);return sample;
+  }
+  function actuator(node, spec, instruments={}, drives={}, tracks={}) {
     const origin = new T.Vector3(...(spec.at || zero));
     const rotation = new T.Euler(...(spec.rot || zero).map(a => a*radians));
     const rest = new T.Quaternion().setFromEuler(rotation);
@@ -31,6 +48,28 @@ const AssemblyMotion = (() => {
     node.quaternion.copy(rest);
     if (!move) return null;
     const rate = move.rate ?? 1, phase = move.phase ?? 0, amp = move.amplitude ?? 0;
+    if(move.kind==='keyframes'){
+      const frames=move.frames.map(f=>({t:f[0],at:new T.Vector3(...f.slice(1,4)),q:new T.Quaternion().setFromEuler(new T.Euler(...f.slice(4,7).map(a=>a*radians))),scale:new T.Vector3(...f.slice(7,10))}));
+      return t=>{
+        const phase=fraction(t);let lo=0,hi=frames.length-1;
+        while(hi-lo>1){const mid=(lo+hi)>>1;if(frames[mid].t<=phase)lo=mid;else hi=mid;}
+        const a=frames[lo],b=frames[hi],f=(phase-a.t)/(b.t-a.t);
+        node.position.lerpVectors(a.at,b.at,f).add(origin);
+        node.quaternion.slerpQuaternions(a.q,b.q,f).premultiply(rest);
+        node.scale.lerpVectors(a.scale,b.scale,f);
+      };
+    }
+    if(move.kind==='track'){
+      const track=tracks[move.track],sample=pathSampler(track);
+      const p=new T.Vector3(),q=new T.Vector3(),tangent=new T.Vector3(),cross=new T.Vector3(),normal=new T.Vector3(...track.normal).normalize(),basis=new T.Matrix4();
+      return t=>{
+        const start=(move.index+t*track.advance)/track.segments;
+        sample(start,p);sample(start+1/track.segments,q);
+        tangent.subVectors(q,p).normalize();cross.crossVectors(normal,tangent).normalize();
+        node.position.lerpVectors(p,q,.5).add(origin);
+        node.quaternion.setFromRotationMatrix(basis.makeBasis(tangent,cross,new T.Vector3().crossVectors(tangent,cross))).multiply(rest);
+      };
+    }
     const win = move.window || [0,1];
     return t => {
       node.position.copy(origin);
@@ -109,13 +148,13 @@ const AssemblyMotion = (() => {
   function rig(scene) {
     const root = new T.Group(), frames = new Map(), updates = [];
     for (const spec of scene.parts) {
-      const node = new T.Group(), update = actuator(node,spec,scene.instruments,scene.drives);
+      const node = new T.Group(), update = actuator(node,spec,scene.instruments,scene.drives,scene.tracks);
       if (update) updates.push(update);
       frames.set(spec.id,node);
     }
     for (const spec of scene.parts) (frames.get(spec.parent) || root).add(frames.get(spec.id));
-    return {root, frames, tick(t) { for (const update of updates) update(t); root.updateMatrixWorld(true); }};
+    return {root, frames, tick(t) { for (const update of updates) update(sceneTime(scene,t)); root.updateMatrixWorld(true); }};
   }
-  return {actuator, rig, curve, axes, reading};
+  return {actuator, rig, curve, axes, reading, sceneTime};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = AssemblyMotion;

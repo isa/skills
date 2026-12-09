@@ -57,7 +57,7 @@ function verify(s) {
       for(const piece of specs.get(id).pieces){
         if(piece.motion?.kind==='flow')continue;
         const geometry=G.geometry(piece);geometry.computeBoundingBox();
-        const local=new T.Object3D(),update=M.actuator(local,piece,s.instruments,s.drives);
+        const local=new T.Object3D(),update=M.actuator(local,piece,s.instruments,s.drives,s.tracks);
         boxes.push({box:geometry.boundingBox.clone(),local,update});geometry.dispose();
       }
       portBodies.set(id,boxes);
@@ -69,7 +69,7 @@ function verify(s) {
     if(move?.kind!=='flow')continue;
     const geometry=G.geometry(piece);geometry.computeBoundingBox();
     const center=geometry.boundingBox.getCenter(new T.Vector3());geometry.dispose();
-    const local=new T.Object3D();M.actuator(local,piece,s.instruments,s.drives);local.updateMatrix();
+    const local=new T.Object3D();M.actuator(local,piece,s.instruments,s.drives,s.tracks);local.updateMatrix();
     const endpoints=[move.path[0],move.path.at(-1)].map(v=>new T.Vector3(...v).add(center).applyMatrix4(local.matrix));
     const ports=[move.transport.from,move.transport.to];
     for(const port of ports){group(port.part);portBounds(port.part);}
@@ -84,16 +84,20 @@ function verify(s) {
     }
     if(c.kind==='joint'||c.kind==='slider'||c.kind==='gearMesh')need(c.a!==c.b,'A joint needs two different parts');
   }
+  function moves(id){
+    const p=specs.get(id);
+    return p&&(p.motion||p.pieces.some(piece=>piece.motion)||p.parent&&moves(p.parent));
+  }
   const N=192;
   for(let i=0;i<=N;i++) {
-    const t=i/N;rig.tick(t);
+    const t=M.sceneTime(s,i/N);rig.tick(t);
     for(const flow of transported){
       const time=Math.max(flow.window[0],Math.min(flow.window[1],t));
       if(time!==t)rig.tick(time);
       flow.ports.forEach((port,j)=>{
         const pt=new T.Vector3(...port.at);
         const seated=portBounds(port.part).some(({box,local,update})=>{
-          if(update)update(time);local.updateMatrix();
+          if(update)update(M.sceneTime(s,time));local.updateMatrix();
           return box.distanceToPoint(pt.clone().applyMatrix4(local.matrix.clone().invert()))<=maxTolerance;
         });
         const actual=group(flow.id).localToWorld(flow.endpoints[j].clone());
@@ -172,21 +176,24 @@ function verify(s) {
           if((f<0||f>1)&&Math.abs(lift)>.002 || f>.35&&f<.65&&Math.abs(lift)<.5*Math.abs(move.amplitude))fail('measured valve travel disagrees with the stroke');
         }
       }
-      for (const id of [c.a,c.b,c.part]) if (id && (specs.get(id)?.motion || specs.get(id)?.parent || specs.get(id)?.pieces.some(p=>p.motion))) seenMoving.add(id);
+      for (const id of [c.a,c.b,c.part]) if (id && (moves(id))) seenMoving.add(id);
     }
   }
   for(const [c,range] of ranges)need(Math.abs(range[1]-range[0]-c.stroke)<Math.max(.012,.015*c.stroke),'Measured stroke of '+c.b+' differs from specified '+c.stroke);
   need(seenMoving.size>0,'The declared checks must cover the working mechanism');
   return checks.length;
 }
-try {
-  const scene=JSON.parse(fs.readFileSync(0,'utf8'));
-  if(process.argv.includes('--seat')){
-    process.stdout.write(JSON.stringify(seatPorts(scene)));
-  }else{
-    const count=verify(scene);
-    process.stdout.write(String(count)+' operating constraints passed across 193 assembled poses.');
+module.exports={verify,seatPorts};
+if(require.main===module){
+  try {
+    const scene=JSON.parse(fs.readFileSync(0,'utf8'));
+    if(process.argv.includes('--seat')){
+      process.stdout.write(JSON.stringify(seatPorts(scene)));
+    }else{
+      const count=verify(scene);
+      process.stdout.write(String(count)+' operating constraints passed across 193 assembled poses.');
+    }
+  } catch(e) {
+    process.stderr.write(e.message+'\n');process.exitCode=1;
   }
-} catch(e) {
-  process.stderr.write(e.message+'\n');process.exitCode=1;
 }

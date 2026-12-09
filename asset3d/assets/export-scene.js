@@ -63,7 +63,7 @@ async function exportAssemblyGLB(s){
     geometry.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
   }
   function attachMotion(node,spec){
-    const update=AssemblyMotion.actuator(node,spec,s.instruments,s.drives);
+    const update=AssemblyMotion.actuator(node,spec,s.instruments,s.drives,s.tracks);
     if(!update)return null;
     let gate=null;
     if(['flow','brewStream'].includes(spec.motion.kind)){gate=new T.Group();gate.name=node.name+' visibility';}
@@ -93,11 +93,12 @@ async function exportAssemblyGLB(s){
   // gets one accurately sampled operating period with its analytic source alongside.
   const periodic=motions.filter(({move})=>['spin','rock','slide','pulse','rod','piston','flow'].includes(move.kind)&&!move.window);
   let cycles=1;
-  const repeats=n=>periodic.every(({move})=>Math.abs(n*(move.rate??1)-Math.round(n*(move.rate??1)))<1e-7);
-  while(cycles<64&&!repeats(cycles))cycles++;
+  const trackRates=Object.values(s.tracks||{}).map(track=>track.advance/track.segments);
+  const repeats=n=>trackRates.every(rate=>Math.abs(n*rate-Math.round(n*rate))<1e-7)&&periodic.every(({move})=>Math.abs(n*(move.rate??1)-Math.round(n*(move.rate??1)))<1e-7);
+  while(s.playback!=='once'&&cycles<64&&!repeats(cycles))cycles++;
   const closed=repeats(cycles);if(!closed)cycles=1;
   root.userData.asset3d_operating_periods=cycles;root.userData.asset3d_rates_repeat=closed;
-  const baseSteps=Math.max(2,Math.ceil(60*s.period),...motions.map(({move})=>Math.ceil(32*Math.abs(move.rate??1))));
+  const baseSteps=Math.max(2,Math.ceil(60*s.period),...Object.values(s.tracks||{}).map(t=>Math.ceil(Math.abs(t.advance)*8)),...motions.map(({move})=>Math.ceil(32*Math.abs(move.rate??1))));
   const steps=baseSteps*cycles,duration=cycles*s.period;
   const regular=new Set(Array.from({length:steps+1},(_,i)=>Math.fround(i*s.period/baseSteps)));
   const add=t=>{if(t>0&&t<cycles)regular.add(Math.fround(t*s.period));};
@@ -139,7 +140,7 @@ async function exportAssemblyGLB(s){
   for(const {node,move,update,gate} of motions){
     const position=[],rotation=[],scale=[],visibility=[];let last=null;
     for(const seconds of times){
-      update(seconds===times[times.length-1]?cycles:seconds/s.period);
+      update(AssemblyMotion.sceneTime(s,seconds===times[times.length-1]?cycles:seconds/s.period));
       let q=node.quaternion.toArray();
       if(last&&last.reduce((sum,v,i)=>sum+v*q[i],0)<0)q=q.map(v=>-v);
       last=q;rotation.push(...q);position.push(...node.position.toArray());scale.push(...node.scale.toArray());

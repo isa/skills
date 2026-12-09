@@ -1,0 +1,137 @@
+import copy
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'scripts'))
+from author_geometry import combine, compile_group, fingerprint
+from inspection import validate_plan, validate_verdict
+
+SOURCES=[{'title':'Reference drawing','document':'Assembly A, sheet 3'}]
+CUBE={'shape':'box','size':[1,1,1],'mat':'steel'}
+FACES=[[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]]
+
+
+def fixture():
+    def span(part,axis):return {'part':part,'axis':axis}
+    def ratio(key,role,a,b,w,h):
+        return {'id':key,'role':role,'a':a,'b':b,'numerator':w,'denominator':h,'tolerance':.02,'source':0,'unit':'mm','locator':'Sheet 3, side and end elevation'}
+    plan={'profile':'assembly','features':[{'id':'shaft-support','expect':'The mounted spindle turns in the housing.','source':0}],
+          'proportions':[ratio('total-height','overall',{'assembly':True,'axis':'y'},span('housing','x'),2,1),
+                         ratio('spindle-aspect','feature',span('spindle','z'),span('spindle','y'),1,1)],
+          'supports':{'root':{'part':'housing','piece':0},'gapFraction':.001},
+          'phases':[0,.5], 'tests':[{'id':'mating','feature':'shaft-support','kind':'clearance','a':{'part':'housing'},'b':{'part':'spindle'},'range':[0,.003],'phases':[0]},
+                 {'id':'rotation','feature':'shaft-support','kind':'turns','part':'spindle','axis':'y','range':[.999,1.001]}]}
+    return {'title':'Spindle','period':4,'parts':[{'id':'housing','at':[0,0,0],'pieces':[copy.deepcopy(CUBE)]},
+            {'id':'spindle','at':[0,1,0],'pieces':[copy.deepcopy(CUBE)],'motion':{'kind':'spin','axis':'y','rate':1}}],'inspection':plan}
+
+
+def measurements(scene):
+    with tempfile.TemporaryDirectory() as folder:
+        src=Path(folder)/'test.scene';src.write_text(json.dumps(scene))
+        run=subprocess.run(['node',str(ROOT/'scripts/measure.cjs'),str(src)],capture_output=True,text=True)
+        return {row['id']:row for row in json.loads(run.stdout)}
+
+
+class InspectionTests(unittest.TestCase):
+    def test_source_ratio_measured_against_actual_mesh(self):
+        model=fixture()
+        validate_plan(model['inspection'],SOURCES)
+        self.assertTrue(all(r['pass'] for r in measurements(model).values()))
+        model['parts'][0]['pieces'][0]['size']=[2,1,1]
+        self.assertFalse(measurements(model)['total-height']['pass'])
+
+    def test_float_hidden_in_a_single_mesh(self):
+        s=fixture()
+        unit=[[x,y,z] for x,y,z in [(-.5,-.5,-.5),(.5,-.5,-.5),(.5,.5,-.5),(-.5,.5,-.5),(-.5,-.5,.5),(.5,-.5,.5),(.5,.5,.5),(-.5,.5,.5)]]
+        vertices=unit+[[x+3,y,z] for x,y,z in unit]
+        s['parts'][0]['pieces']=[{'shape':'mesh','mat':'steel','vertices':vertices,'faces':FACES+[[i+8 for i in f] for f in FACES]}]
+        r=measurements(s)['support-network']
+        self.assertFalse(r['pass']);self.assertIn('surface 1',str(r['islands']))
+
+    def test_remote_landmark_rejected(self):
+        s=fixture()
+        s['inspection']['proportions'][0]['a']={'between':[{'part':'housing','at':[0,5,0]},{'part':'spindle'}]}
+        self.assertIn('outside',measurements(s)['total-height']['error'])
+
+    def test_one_way_deltas_and_hold(self):
+        s=fixture();s['playback']='once';s['inspection']['phases']=[0,1]
+        validate_plan(s['inspection'],SOURCES,'once')
+        with self.assertRaises(ValueError):validate_plan(s['inspection'],SOURCES,'loop')
+        s['drives']={'wheel':{'samples':[[0,100],[1,104]]},'damper':{'samples':[[0,30],[1,32]]}}
+        s['inspection']['tests'].append({'kind':'excursion-ratio','id':'stroke','a':{'drive':'damper'},'b':{'drive':'wheel'},'range':[.499,.501]})
+        self.assertTrue(measurements(s)['stroke']['pass'])
+        s['drives']['wheel']['samples'][-1][-1]=100
+        self.assertFalse(measurements(s)['stroke']['pass'])
+
+    def test_visual_review_must_observe_something(self):
+        plan=fixture()['inspection'];f=plan['features'][0]
+        report={'draft':'draft','verdict':'pass','observations':[{'feature':f['id'],'result':'pass','views':['assembled','reverse','phase-a','phase-b'],'evidence':f['expect']}]}
+        with self.assertRaisesRegex(ValueError,'repeats'):validate_verdict(report,plan,'draft')
+
+    def test_geometry_programs_replay_without_a_model(self):
+        layout={'parts':[{'id':'shaft','group':'mechanism','at':[0,0,0]}],'groups':[{'id':'mechanism'}],'unitScale':{'sceneUnitsPerSourceUnit':.01}}
+        code="rod('shaft',[0,0,0],[1,1,1],0.2,'steel');animate('shaft',t=>({at:[0,t,0]}),8);"
+        group=compile_group(layout,'mechanism',code)
+        model=combine(layout,{'mechanism':group})
+        test_path=ROOT/'scripts/check-authorship.py'
+        spec=importlib.util.spec_from_file_location('asset3d_replay',test_path);replay=importlib.util.module_from_spec(spec);spec.loader.exec_module(replay)
+        record={'mode':'model-programs','provider':'fixture','model':'fixture','groups':{'mechanism':'r'},
+                'geometrySHA256':fingerprint({k:model.get(k) for k in replay.FIELDS})}
+        model.update(authorship=record,construction={'version':1,'layout':layout,'programs':{'mechanism':{'receipt':'r','code':code}}})
+        self.assertEqual(replay.replay(model)['parts'],1)
+        model['parts'][0]['pieces'][0]['size'][0]=2
+        with self.assertRaisesRegex(ValueError,'differs'):replay.replay(model)
+        with self.assertRaises(ValueError):compile_group(layout,'mechanism',"require('node:fs')")
+
+    def test_layout_math_and_frozen_phase_zero(self):
+        api=ROOT/'scripts/compile-layout.cjs'
+        code="""
+        group('g','Machine');
+        landmark('socket',[0,0,0]);
+        part('base','Base','Holds the assembly.',landmark('socket'),'g','fixed socket',{shell:true});
+        const t=solve1D(x=>x*x-4,1,3);
+        const q=quatBetween([1,0,0],[0,1,0]);
+        const d=quatRotate(q,[t,0,0]);
+        const rot=quatEulerXYZ(quatMul(q,quatAxis([1,0,0],0)));
+        dim('zAngle',rot[2]);
+        part('pin','Pin','Slides in the socket.',d,'g','shaft',{motion:{kind:'slide',axis:'x',amplitude:1,phase:.25}});
+        out.stages=['Rest','Stroke'];
+        """
+        tests=[{'id':'first-position','kind':'reading','a':{'part':'pin','axis':'x'},'phases':[0],'range':[.999,1.001]},
+               {'id':'socket-spacing','kind':'span','a':{'between':[{'part':'pin'},{'part':'base'}]},'range':[2.235,2.237]}]
+        def run(program,checks):
+            payload={'inputs':{'unitScale':{'sceneUnitsPerSourceUnit':1},'source':{},'inspection':{'tests':checks}},'code':program}
+            return subprocess.run(['node',str(api)],input=json.dumps(payload),capture_output=True,text=True)
+        good=run(code,tests)
+        self.assertEqual(good.returncode,0,good.stderr)
+        self.assertAlmostEqual(json.loads(good.stdout)['dimensions']['zAngle'],90)
+        tests[1]['range']=[1.999,2.001]
+        bad=run(code,tests)
+        self.assertNotEqual(bad.returncode,0)
+        self.assertIn('socket-spacing',bad.stderr)
+
+    def test_unknown_geometry_owner_has_actionable_error(self):
+        layout={'parts':[{'id':'mounted','group':'structure','at':[0,0,0]},{'id':'base','group':'structure','at':[0,0,0]}],'groups':[{'id':'structure'}],'unitScale':{'sceneUnitsPerSourceUnit':1}}
+        with self.assertRaisesRegex(ValueError,'Unknown physical part bolt.+mounted'):
+            compile_group(layout,'structure',"body('bolt','box',[0,0,0],[1,1,1],'steel');")
+
+    def test_compiled_motion_rejects_a_reversed_transmission(self):
+        code="""group('s','drive');part('a','Rotor','Carries the wheel.',[0,0,0],'s','rim',{motion:{kind:'spin',axis:'z',rate:-1}});
+        part('b','Axle','Supports the shaft.',[0,0,0],'s','axle',{shell:true});
+        joint('a','b',[0,0,0]);out.stages=['Drive'];out.motionSolved=true;"""
+        test={'id':'forward-turns','kind':'turns','part':'a','axis':'z','range':[.99,1.01]}
+        data={'code':code,'inputs':{'source':{},'unitScale':{'sceneUnitsPerSourceUnit':1},'inspection':{'tests':[test]}}}
+        def run():
+            return subprocess.run(['node',str(ROOT/'scripts/compile-layout.cjs')],input=json.dumps(data),text=True,capture_output=True)
+        wrong=run()
+        self.assertNotEqual(wrong.returncode,0)
+        self.assertIn('forward-turns',wrong.stderr)
+        test['range']=[-1.01,-.99]
+        right=run()
+        self.assertEqual(right.returncode,0,right.stderr)

@@ -179,7 +179,7 @@ const Asset3D = (() => {
       for(const p of spec.pieces) {
         const g=AssemblyGeometry.geometry(p);g.computeBoundingBox();
         const local=new T.Group();group.add(local);
-        const update=AssemblyMotion.actuator(local,p,s.instruments,s.drives);if(update)pieceUpdates.push(update);
+        const update=AssemblyMotion.actuator(local,p,s.instruments,s.drives,s.tracks);if(update)pieceUpdates.push(update);
         const finish=AssemblyFinish.resolve(s,p),pattern=finish.pattern;
         const finishKey=[p.mat,p.finish,p.color].join('|');
         if(!palette.has(finishKey)) {
@@ -228,13 +228,14 @@ const Asset3D = (() => {
     function advanceClock(now){
       if(playing&&!document.hidden)time+=Math.max(0,now-prevTime)*.001*speed/s.period;
       prevTime=Math.max(prevTime,now);
+      if(s.playback==='once'&&time>=1&&playing){time=1;playing=false;changed();}
     }
     document.addEventListener('visibilitychange',()=>{prevTime=performance.now();},{signal:lifetime.signal});
     let focus=null,selectedInstrument=null,lastReading='';
     const initialDirection=new T.Vector3(),focusCenter=new T.Vector3();
     const tmp=new T.Vector3();
     function pose(t,e) {
-      rig.tick(t);
+      t=AssemblyMotion.sceneTime(s,t);rig.tick(t);
       for(const {frame,group,offset} of byId.values()){
         frame.matrixWorld.decompose(group.position,group.quaternion,group.scale);group.visible=frame.visible&&(!focus||focus.ids.has(group.userData.partId));
         group.position.addScaledVector(offset,e);
@@ -477,8 +478,34 @@ const Asset3D = (() => {
       if('labels' in patch||'emphasizeSelection' in patch)labels();
       if('speed' in patch)speed=patch.speed;
       if('navigation' in patch){navigation=patch.navigation;navigationMode();}
-      if('playing' in patch)playing=patch.playing;
+      if('playing' in patch){
+        if(patch.playing&&s.playback==='once'&&time>=1&&!('cycle' in patch))time=0;
+        playing=patch.playing;
+      }
       changed();
+    }
+    // Frame an assembly or a local landmark while keeping the surrounding parts visible.
+    function frameRegion({direction,part,at=[0,0,0],radius}){
+      if(!Array.isArray(direction)||direction.length!==3||!direction.every(Number.isFinite)||
+         !Array.isArray(at)||at.length!==3||!at.every(Number.isFinite))throw TypeError('Expected a camera direction and local point');
+      const dir=new T.Vector3(...direction);
+      if(dir.lengthSq()<1e-8||Math.hypot(dir.x,dir.z)<1e-6)throw RangeError('Choose a nonvertical viewing direction');
+      if(part&&!byId.has(part))throw RangeError('Unknown part '+part);
+      if(radius!==undefined&&!(Number.isFinite(radius)&&radius>0))throw RangeError('Expected a positive framing radius');
+      if(focus)leaveFocus();
+      dir.normalize();
+      const target=part?byId.get(part).group.localToWorld(new T.Vector3(...at)):centers[0].clone().lerp(centers[1],explode);
+      const horizontal=new T.Vector3().crossVectors(new T.Vector3(0,1,0),dir).normalize();
+      const vertical=new T.Vector3().crossVectors(dir,horizontal);
+      const tan=Math.tan(T.MathUtils.degToRad(camera.fov*.5));
+      const fit=e=>samples[e].reduce((d,p)=>{
+        const delta=p.clone().sub(centers[e]);
+        return Math.max(d,delta.dot(dir)+Math.max(Math.abs(delta.dot(vertical))/(.88*tan),Math.abs(delta.dot(horizontal))/(.91*tan*camera.aspect)));
+      },0);
+      const d=radius===undefined?T.MathUtils.lerp(fit(0),fit(1),explode):radius/(tan*Math.min(1,camera.aspect));
+      controls.target.copy(target);camera.position.copy(dir).multiplyScalar(d).add(target);
+      controls.minDistance=Math.max(.001,d*.12);controls.maxDistance=Math.max(lastFit*4,d*4);
+      camera.near=Math.max(.001,d/900);camera.far=Math.max(d*24,maxSize*8);camera.updateProjectionMatrix();controls.update();
     }
     function resize() {
       const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
@@ -494,10 +521,10 @@ const Asset3D = (() => {
         const center=focusBounds().getCenter(new T.Vector3());tmp.copy(center).sub(focusCenter);camera.position.add(tmp);controls.target.add(tmp);focusCenter.copy(center);
       }
       if(selectedInstrument){
-        const value=AssemblyMotion.reading(selectedInstrument,time),mark=value.toFixed(2);
+        const value=AssemblyMotion.reading(selectedInstrument,AssemblyMotion.sceneTime(s,time)),mark=value.toFixed(2);
         if(mark!==lastReading){emit('readingchange',{value,unit:selectedInstrument.unit,instrument:selectedInstrument});lastReading=mark;}
       }
-      const i=Math.min(s.stages.length-1,Math.floor((time%1)*s.stages.length));
+      const i=Math.min(s.stages.length-1,Math.floor((AssemblyMotion.sceneTime(s,time)%1)*s.stages.length));
       if(i!==phaseIndex){phaseIndex=i;emit('phasechange',{index:i,label:s.stages[i]});}
       controls.update();camera.updateMatrixWorld();anchor();contacts.update(time,focus?0:explode);renderer.render(scene,camera);
       if(active)raf=requestAnimationFrame(draw);
@@ -512,7 +539,11 @@ const Asset3D = (() => {
       for(const resource of [...geometries,...textures])resource.dispose();
       contacts.dispose();key.shadow.dispose();environment.dispose();renderer.dispose();emit('destroy',null);
     }
-    const controller={getState,setState,setTheme,setLighting,getStyle:toon.get,setStyle(preset){toon.set(preset);emit('stylechange',toon.get());},reset,destroy,selectPart:id=>choose(id),
+    function getReadings(){
+      return Object.fromEntries(Object.entries(s.instruments||{}).map(([id,dial])=>
+        [id,{value:AssemblyMotion.reading(dial,AssemblyMotion.sceneTime(s,time)),unit:dial.unit}]));
+    }
+    const controller={getState,getReadings,setState,frameRegion,setTheme,setLighting,getStyle:toon.get,setStyle(preset){toon.set(preset);emit('stylechange',toon.get());},reset,destroy,selectPart:id=>choose(id),
       focusPart(id){if(id && id!==selection?.item.spec.id)choose(id);if(!selection)return;if(!labelsEnabled)setState({labels:true});enterFocus();},
       backToAssembly:leaveFocus,
       on(type,callback){const handler=e=>callback(e.detail);events.addEventListener(type,handler);return ()=>events.removeEventListener(type,handler);}

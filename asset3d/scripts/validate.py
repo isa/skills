@@ -5,7 +5,7 @@ import re
 MATERIALS = set("enamel light cream ink graphite steel silver copper brass wood rubber glass water coffee red coral blue teal amber".split())
 FAMILIES = {"espresso", "planetary", "engine", "heart", "microscope", "custom"}
 FINISHES = {"sage", "cream", "cobalt", "brick", "plum", "ochre", "graphite"}
-SHAPES = {"box", "cylinder", "ellipsoid", "ring", "gear", "internalGear", "tube", "lathe", "outline", "loft", "mesh", "dial"}
+SHAPES = {"box", "cylinder", "ellipsoid", "ring", "gear", "internalGear", "tube", "lathe", "outline", "loft", "mesh", "dial", "chainLink"}
 ILLUSTRATION = re.compile(r"\b(?:photon (?:markers?|motes?|beads?)|(?:flow|beam|energy|direction|light|current) (?:tracers?|motes?|markers?|arrows?)|light beam conduit|schematic (?:amber )?(?:beam|arrows?|tracers?))\b", re.I)
 
 
@@ -54,7 +54,7 @@ def points(value, dimension, minimum, label):
 
 def motion(value, label):
     kind = value.get("kind")
-    require(kind in {"spin", "slide", "rock", "pulse", "flow", "drive", "rod", "piston", "valve", "heartBeat", "heartValve", "brewStream", "brewFill", "dialNeedle"}, f"{label} has unknown motion")
+    require(kind in {"spin", "slide", "rock", "pulse", "flow", "drive", "rod", "piston", "valve", "heartBeat", "heartValve", "brewStream", "brewFill", "dialNeedle", "track", "keyframes"}, f"{label} has unknown motion")
     numeric(value.get("rate", 1), -24, 24, label + " rate")
     require(abs(value.get("rate", 1)) > 0, f"{label} motion rate is zero")
     numeric(value.get("phase", 0), -5, 5, label + " phase")
@@ -65,6 +65,13 @@ def motion(value, label):
         bound = {"slide": 12, "rock": 360, "pulse": 0.85}[kind]
         numeric(amp, -bound, bound, label + " amplitude")
         require(abs(amp) > 0.005, label + " motion is too small to see")
+    if kind == "keyframes":
+        frames = sequence(value.get("frames"),2,385,label+" pose samples")
+        for frame in frames:
+            vector(frame,10,-10000,10000,label+" pose")
+            numeric(frame[0],0,1,label+" phase")
+            for scale in frame[7:]: numeric(scale,.00001,1000,label+" scale")
+        require(frames[0][0]==0 and frames[-1][0]==1 and all(a[0]<b[0] for a,b in zip(frames,frames[1:])),label+" poses must cover the interval in order")
     if kind == "flow":
         points(value.get("path"), 3, 2, label + " flow path")
         tr=value.get("transport")
@@ -116,7 +123,7 @@ def validate_piece(piece, label):
             require(len(set(face)) == 3 and all(type(i) is int and 0 <= i < len(verts) for i in face), label + " invalid triangle")
     elif shape == "tube":
         points(piece.get("path"), 3, 2, label + " tube path")
-        numeric(piece.get("radius"), 0.003, 6, label + " radius")
+        numeric(piece.get("radius"), 0.00005, 6, label + " radius")
     elif shape in {"lathe", "outline"}:
         points(piece.get("profile"), 2, 3, label + " profile")
         if shape == "lathe":
@@ -127,7 +134,7 @@ def validate_piece(piece, label):
                 vector(hole,3,-24,24,label+" circular aperture")
                 numeric(hole[2],.002,12,label+" aperture radius")
     else:
-        vector(piece.get("size"), 3, 0.005, 24, label + " size")
+        vector(piece.get("size"), 3, 0.00005, 24, label + " size")
     if shape in {"gear", "internalGear"}:
         teeth = piece.get("teeth")
         require(type(teeth) is int and 8 <= teeth <= 96, label + " teeth must be integer 8–96")
@@ -161,6 +168,7 @@ def validate_inventory(records, counts):
 
 def validate(scene):
     require(isinstance(scene, dict), "scene must be a JSON object")
+    require(scene.get("playback","loop") in ("once","loop"),"Choose once or loop for playback")
     finishes=scene.get("finishes",{})
     require(isinstance(finishes,dict),"finishes must be a map")
     for name,finish in finishes.items():
@@ -172,7 +180,7 @@ def validate(scene):
     numeric(scene.get("period"), 1, 30, "cycle period")
     for stage in sequence(scene.get("stages"), 1, 6, "stages"):
         words(stage, 2, 65, "stage label")
-    parts = sequence(scene.get("parts"), 3, 40, "assembly parts")
+    parts = sequence(scene.get("parts"), 2, 40, "assembly parts")
     ids, names, offsets, parents, shell_flags = set(), set(), set(), {}, set()
     moving = 0
     pieces = 0
@@ -201,7 +209,7 @@ def validate(scene):
         if "motion" in part:
             motion(part["motion"], key)
             require(part["motion"]["kind"]!="flow",key+" must place transported material on an individual piece with its own source and destination")
-        group = sequence(part.get("pieces"), 1, 100, key + " pieces")
+        group = sequence(part.get("pieces"), 1, 360, key + " pieces")
         pieces += len(group)
         for j, item in enumerate(group):
             validate_piece(item, f"{key} piece {j+1}")
@@ -210,8 +218,21 @@ def validate(scene):
     if "physicalInventory" in scene:
         validate_inventory(scene["physicalInventory"],{p["id"]:len(p["pieces"]) for p in parts})
     require(pieces <= 360, "use at most 360 individual shapes")
-    require(shell_flags == {True, False}, "include both sectionable exterior walls and interior parts")
+    require(True in shell_flags, "identify a real material region or shell that the section slider can reveal")
     require(moving >= 1, "show a real operating or assembly motion with the relevant stationary supports")
+    tracks=scene.get("tracks",{})
+    require(isinstance(tracks,dict),"tracks must be a map of closed pitch paths")
+    for key,tr in tracks.items():
+        pts=sequence(tr.get("points"),3,1024,key+" track points")
+        for p in pts:vector(p,3,-24,24,key+" track point")
+        require(all(a!=b for a,b in zip(pts,pts[1:])),key+" has a zero-length segment")
+        count=tr.get("segments")
+        require(type(count) is int and 3<=count<=360,key+" needs a physical pitch count")
+        numeric(tr.get("advance"),-360,360,key+" pitches per cycle")
+        vector(tr.get("normal"),3,-1,1,key+" track normal")
+        require(abs(sum(v*v for v in tr["normal"])-1)<.001 and tr["advance"]!=0,key+" needs a unit normal and nonzero travel")
+        require(all(abs(sum((v-w)*n for v,w,n in zip(pt,pts[0],tr["normal"])))<.001 for pt in pts),key+" pitch path leaves its plane")
+    occupied={key:set() for key in tracks}
     drives=scene.get("drives",{})
     require(isinstance(drives,dict),"drives must be a map of phase samples")
     for name,drive in drives.items():
@@ -222,12 +243,18 @@ def validate(scene):
     for part in parts:
         for node in [part]+part["pieces"]:
             move=node.get("motion",{})
+            if move.get("kind")=="track":
+                key=move.get("track");idx=move.get("index")
+                require(key in tracks and type(idx) is int and 0<=idx<tracks[key]["segments"],part["id"]+" needs a valid track and pitch index")
+                require(idx not in occupied[key],key+" has overlapping links");occupied[key].add(idx)
             if move.get("kind")=="drive":
                 require(move.get("channel") in drives,part["id"]+" needs a defined drive channel")
             if move.get("kind")=="flow":
                 for end in ("from","to"):
                     port=move["transport"][end]["part"]
                     require(port in ids,part["id"]+" must bind "+end+" to a physical component")
+    for key,tr in tracks.items():
+        require(len(occupied[key])==tr["segments"],key+" must contain each physical pitch exactly once")
     instruments = scene.get("instruments", {})
     require(isinstance(instruments, dict), "instruments must be a map of scales")
     for key, d in instruments.items():
@@ -252,6 +279,13 @@ def validate(scene):
             if spec.get("motion",{}).get("kind")=="dialNeedle":
                 needles.add(spec["motion"]["instrument"])
     require(faces==needles==set(instruments), "each instrument needs a marked dial face and calibrated pointer")
+    if "steps" in scene:
+        for step in sequence(scene["steps"],1,12,"guided steps"):
+            words(step.get("title"),2,100,"step title")
+            words(step.get("description"),12,600,"step description")
+            numeric(step.get("phase"),0,1,"step phase")
+            if "cutThrough" in step:numeric(step["cutThrough"],0,1,"step cut-through")
+            if step.get("focus"):require(step["focus"] in ids,"step references an unknown physical part")
     for child, parent in parents.items():
         chain = {child}
         while parent is not None:

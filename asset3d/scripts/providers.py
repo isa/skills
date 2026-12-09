@@ -1,4 +1,5 @@
 """Model selection and authoring transports. A fresh install uses the calling agent."""
+import base64
 import hashlib
 import json
 import os
@@ -44,7 +45,7 @@ def api(base, path, headers, payload=None):
     if parse.urlsplit(base).hostname in LOOPBACK:
         handlers.append(request.ProxyHandler({}))
     try:
-        with request.build_opener(*handlers).open(req, timeout=600 if body else 8) as response:
+        with request.build_opener(*handlers).open(req, timeout=int(os.environ.get("ASSET3D_MODEL_TIMEOUT","1800")) if body else 8) as response:
             return json.load(response)
     except error.HTTPError as exc:
         try:
@@ -66,9 +67,11 @@ class Author:
     base: str
     work: Path
 
-    def complete(self, stage, messages, response_format, budget):
+    def complete(self, stage, messages, response_format, budget, images=()):
         if self.provider == "host":
             task = {"stage": stage, "messages": messages, "response_format": response_format}
+            if images:
+                task["images"] = [str(Path(p).resolve()) for p in images]
             key = hashlib.sha256(json.dumps([self.model, task], sort_keys=True).encode()).hexdigest()
             folder = self.work / "host" / key
             folder.mkdir(parents=True, exist_ok=True)
@@ -81,6 +84,18 @@ class Author:
             prompt = folder / "request.json"
             os.replace(f.name, prompt)
             raise HostReplyNeeded(f"Read {prompt.resolve()} with the current agent, write its JSON answer to {reply.resolve()}, then repeat the same command.")
+
+        if images:
+            blocks = [{"type":"text","text":messages[-1]["content"]}]
+            for path in images:
+                binary=Path(path).read_bytes()
+                mime="image/png" if binary.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg"
+                encoded = base64.b64encode(binary).decode("ascii")
+                if self.provider == "anthropic":
+                    blocks.append({"type":"image","source":{"type":"base64","media_type":mime,"data":encoded}})
+                else:
+                    blocks.append({"type":"image_url","image_url":{"url":"data:"+mime+";base64,"+encoded}})
+            messages = [*messages[:-1], {"role":"user","content":blocks}]
 
         if self.provider == "anthropic":
             key = os.environ.get("ANTHROPIC_API_KEY")
@@ -99,8 +114,10 @@ class Author:
         body = {"model": self.model, "messages": messages}
         headers = {}
         if self.provider == "llamacpp":
-            body.update(max_tokens=budget, temperature=0, seed=4133, response_format=response_format,
+            creative=stage.startswith("construct-") or stage=="dimensioned-layout-program"
+            body.update(max_tokens=budget, temperature=.16 if creative else 0, seed=4133, response_format=response_format,
                         chat_template_kwargs={"enable_thinking": False})
+            if creative:body.update(repeat_penalty=1.06,repeat_last_n=192)
         else:
             key = os.environ.get("OPENAI_API_KEY")
             if key:

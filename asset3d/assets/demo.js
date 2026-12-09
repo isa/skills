@@ -4,14 +4,39 @@ async function mountAssemblyViewer(){
   try{s=await Asset3D.loadScene($('scene-data'));}catch(error){$('problem').hidden=false;$('problem').textContent=error.message;return;}
   $('title').textContent=s.title;document.title=s.title+' · Assembly atlas';
   $('summary').textContent=s.summary;$('count').textContent=s.parts.length+' components';$('scope').textContent=s.scope;
-  for(const src of s.sources||[]){
-    const li=document.createElement('li'),a=document.createElement('a');a.href=src.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=src.title;li.append(a);$('sources').append(li);
+  if(s.authorship&&$('geometry-credit')){
+    const credit=$('geometry-credit');credit.hidden=false;
+    credit.textContent=s.authorship.mode==='model-programs'?'Geometry and motion authored by '+s.authorship.model+'.':
+      'This model uses supplied geometry. '+s.authorship.model+' authored or reviewed its labels.';
   }
+  for(const src of s.sources||[]){
+    const li=document.createElement('li');
+    if(/^https?:\/\//i.test(src.url||'')){
+      const a=document.createElement('a');a.href=src.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=src.title;li.append(a);
+    }else li.textContent=[src.title,src.document].filter(Boolean).join(' · ');
+    $('sources').append(li);
+  }
+  const kind={experiment:'Laboratory study',biology:'Biological study',earth:'Earth science study'};
+  if($('study-kind')&&kind[s.inspection?.profile])$('study-kind').textContent=kind[s.inspection.profile];
+  if($('playback-kind')&&s.playback==='once')$('playback-kind').textContent='Sequence';
   const parts=new Map(s.parts.map(p=>[p.id,p]));
   for(const p of s.parts)$('parts').add(new Option(p.name,p.id));
   for(const phase of s.stages)$('phases').append(document.createElement('i'));
   let view;
   try{view=Asset3D.mount($('view'),s);}catch(err){console.error(err);$('problem').hidden=false;$('problem').textContent='The 3D view could not open. '+err.message;return;}
+  if(s.steps?.length&&$('step-guide')){
+    $('step-guide').hidden=false;
+    if(s.inspection?.profile==='experiment')$('step-heading').textContent='Laboratory sequence';
+    for(const step of s.steps){
+      const li=document.createElement('li'),button=document.createElement('button'),text=document.createElement('span');
+      button.type='button';button.textContent=step.title;text.textContent=step.description;
+      button.addEventListener('click',()=>{
+        view.backToAssembly();view.setState({playing:false,cycle:step.phase,explode:0,cutThrough:step.cutThrough||0});
+        view.selectPart(step.focus||null);
+      });
+      li.append(button,text);$('step-list').append(li);
+    }
+  }
   const value=(id,n)=>{const v=Math.round(n*100),input=$(id);input.value=v;input.style.setProperty('--progress',v+'%');$(id+'-value').textContent=v+'%';};
   function sync(st){
     const p=parts.get(st.selected),sel=st.labels?p:null;

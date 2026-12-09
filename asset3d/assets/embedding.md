@@ -59,6 +59,8 @@ For the sidecar and offline snapshot behavior used by the supplied viewers, `Ass
 | `focusPart(id)` / `backToAssembly()` | Isolate and enlarge a part or its instrument, then restore the previous position and section. |
 | `setTheme(theme)` | Change any supplied material palette entries, feature-edge color, selection highlight, context opacity or background at runtime. `contextOpacity` ranges from 0 to 1 and defaults to 0.09 for unselected surfaces. |
 | `setLighting({exposure, environment, key, fill, sky})` | Adjust studio lighting with nonnegative scalar values. Directional lighting stays fixed when the camera moves in for inspection. |
+| `frameRegion({direction, part, at, radius})` | Fit the whole assembly from a direction or inspect a local landmark and radius with the surrounding parts in view. |
+| `getReadings()` | Read instrument IDs with their live values and units. |
 | `getState()` | Read active settings, selected ID, focus, cycle and zero-based phase. |
 | `getStyle()` / `setStyle(preset)` | Read or apply the complete versioned toon preset. Each mount owns its uniforms. |
 | `reset()` / `destroy()` | Restore the assembly view, or release rendering resources and listeners. |
@@ -83,3 +85,11 @@ Reviewed custom scenes include `physicalInventory`. Its inclusive per-part piece
 Each part has a stable `id`, a `name`, a `why` label, a shell flag, a local rest origin `at`, optional rest rotations in degrees, and local geometric `pieces`. A parent transmits operating motion. A part's `explode` vector is in world axes and affects only the inspection display. Instruments include an ordered scale and phase/value samples. The pointer, enlarged scale and text reading share one value. Runtime inspection settings leave the input scene data intact.
 
 The standalone HTML also contains the independent runtime under the script ID `asset3d-runtime` and the JSON under `scene-data`. The pack also provides those resources as independent files.
+
+An optional `playback` value of `once` holds a one-direction process at its final state. Playing again starts a new demonstration. The versioned scene can also contain `inspection` with the source-linked proportions, interfaces and physical predictions, and `inspectionReview` with observations of the accepted geometry. Changing the scene invalidates that verdict on the next export.
+
+For a model authored from research, the native scene contains its selected model ID, measured acceptance plan, visual observations, original JavaScript construction programs, dimensioned layout, and geometry fingerprint. The pack provides a readable copy in `geometry-author.json`. Run `python3 <skill>/scripts/check-authorship.py <name>.scene` to rebuild every group from those programs offline and compare the resulting meshes, transforms and animation with the published scene. The browser consumes only the resulting geometry; the construction programs run in the skill's isolated generator. A scene built from an explicitly supplied rig identifies its fixed parts in the authorship record. Private source images, connection settings and credentials stay in the authoring workspace.
+
+A scene can supply a guided lab or operating sequence in `steps`. Each record has a title, description, normalized phase and optional `cutThrough` or `focus` part ID. A host UI can jump to that state and display the original instructions in its own typography.
+
+A model-authored pack includes `geometry-author.json` containing the author, layout and geometry programs. On new calculated layouts the record also includes the input fields used by the layout. With the skill installed, run `python3 scripts/check-authorship.py <file.scene>` to reproduce the layout, mesh and motion locally and compare the result with the pack. The viewer itself consumes the compiled scene.

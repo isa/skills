@@ -30,6 +30,7 @@ input[type=range]::-webkit-slider-runnable-track{height:4px;background:linear-gr
 @media(max-width:800px){.viewer-column .stage{height:clamp(330px,52svh,590px)}.inspect-dock{gap:10px;border-bottom:1px solid var(--line);padding-bottom:13px;margin-top:7px}.inspect-dock h2{font-size:16px}.inspect-dock p{font-size:15px}}
 @media(max-width:495px){.viewer-column .stage{height:clamp(320px,48svh,475px)}.inspect-dock{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 8px;padding-left:15px}.dock-actions{flex-direction:column;align-items:stretch;gap:4px}.dock-actions button,.browse-parts{font-size:12px;padding:5px 7px}.inspect-dock h2{font-size:16px}.inspect-dock p{font-size:15px}}
 .rangerow:has(input:disabled){opacity:.5}
+#step-list{padding-left:1.4em}#step-list li{padding:.35em 0 .5em .1em}#step-list button{font:inherit;font-weight:650;color:inherit;text-align:left;background:transparent;border:0;padding:0;text-decoration:underline;text-underline-offset:.16em;cursor:pointer}#step-list span{display:block;margin-top:.2em;line-height:1.4}
 </style>
 </head>
 <body>
@@ -41,7 +42,7 @@ input[type=range]::-webkit-slider-runnable-track{height:4px;background:linear-gr
 <div class="viewer-column"><section class="stage" id="stage" aria-label="Interactive 3D assembly">
 <canvas id="view" tabindex="0" aria-label="3D assembly. Drag to orbit, hold Space or Option and drag to pan, scroll or pinch to zoom. Select parts using the parts menu."></canvas>
 <button id="focus-part" type="button" class="focus-part" hidden>Enlarge part</button><div class="navigation"><div class="segments" aria-label="Drag controls"><button id="orbit" aria-pressed="true" type="button">Orbit</button><button id="pan" aria-pressed="false" type="button">Pan</button></div><span class="gesture">Space or Option + drag to pan</span></div>
-<div class="playbar"><button class="play" id="play" type="button" aria-label="Pause animation" title="Pause animation"><svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path id="play-icon" d="M4 3h3v12H4zM11 3h3v12h-3z"/></svg><span id="play-label">Pause</span></button><label class="rate"><span>Speed</span><select id="speed" aria-label="Playback speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="4">4×</option></select></label><div class="cycle"><small>Operating cycle</small><b id="phase"></b><div class="phase-track" id="phases" aria-hidden="true"></div></div></div>
+<div class="playbar"><button class="play" id="play" type="button" aria-label="Pause animation" title="Pause animation"><svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path id="play-icon" d="M4 3h3v12H4zM11 3h3v12h-3z"/></svg><span id="play-label">Pause</span></button><label class="rate"><span>Speed</span><select id="speed" aria-label="Playback speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="4">4×</option></select></label><div class="cycle"><small id="playback-kind">Operating cycle</small><b id="phase"></b><div class="phase-track" id="phases" aria-hidden="true"></div></div></div>
 <div class="problem" id="problem" role="alert" hidden></div>
 </section>
 <section class="inspect-dock" aria-label="Part inspector">
@@ -52,12 +53,13 @@ input[type=range]::-webkit-slider-runnable-track{height:4px;background:linear-gr
 <svg class="pointer-overlay" id="leader" hidden aria-hidden="true"></svg>
 </div>
 <aside id="model-panel">
-<div class="intro"><p class="eyebrow">Mechanism study</p><h1 class="title" id="title">@@TITLE@@</h1><p class="summary" id="summary"></p></div>
+<div class="intro"><p class="eyebrow" id="study-kind">Mechanism study</p><h1 class="title" id="title">@@TITLE@@</h1><p class="summary" id="summary"></p></div>
 <div class="controls"><div class="rangerow"><div class="rangecap"><label for="explode">Exploded view</label><output for="explode" id="explode-value">0%</output></div><input id="explode" type="range" min="0" max="100" value="0"></div>
 <div class="rangerow"><div class="rangecap"><label for="cut">Cut-through</label><output for="cut" id="cut-value">0%</output></div><input id="cut" type="range" min="0" max="100" value="0"></div>
 <div class="labelrow"><label for="labels">Part labels</label><label class="switch"><input type="checkbox" id="labels" role="switch" checked aria-label="Part labels"><span></span></label></div></div>
 <div class="instrument-detail" id="instrument-detail" hidden><div><span>Instrument reading</span><strong id="instrument-value"></strong></div><canvas id="detail-face" width="480" height="480" aria-label="Enlarged instrument scale"></canvas></div>
-<details class="notes"><summary>About this model</summary><p id="scope"></p><ul id="sources"></ul></details>
+<details class="notes" id="step-guide" hidden><summary id="step-heading">Guided sequence</summary><ol id="step-list"></ol></details>
+<details class="notes"><summary>About this model</summary><p id="scope"></p><p id="geometry-credit" hidden></p><ul id="sources"></ul></details>
 </aside>
 </main>
 <script id="scene-data" type="application/json"@@SCENE_SOURCE@@>@@SCENE@@</script><script id="asset3d-runtime">@@RUNTIME@@</script><script>@@DEMO@@</script><script id="assembly-start">mountAssemblyViewer();</script>
