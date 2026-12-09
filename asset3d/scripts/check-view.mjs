@@ -2,9 +2,19 @@
 import {access,mkdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {parseArgs} from 'node:util';
 import {withBrowser} from './browser.mjs';
-const [file,destination]=process.argv.slice(2);
-if(!file || !destination){console.error('Usage: node check-view.mjs file.html scratch-capture-directory');process.exit(2);}
+const {positionals,values}=parseArgs({allowPositionals:true,options:{'explode-at':{type:'string'}}});
+const [file,destination]=positionals;
+if(positionals.length!==2){console.error('Usage: node check-view.mjs file.html scratch-capture-directory [--explode-at 30,40,42.5]');process.exit(2);}
+const percentages=new Set([25,75]);
+if(values['explode-at']!==undefined){
+  for(const token of values['explode-at'].split(',')){
+    const percent=Number(token);
+    if(!token.trim() || !Number.isFinite(percent) || percent<0 || percent>100)throw Error('Use slider percentages from 0 to 100');
+    percentages.add(percent);
+  }
+}
 await access(file);await mkdir(destination,{recursive:true});
 await withBrowser(async({send,evaluate,errors,requests})=>{
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -46,6 +56,10 @@ await withBrowser(async({send,evaluate,errors,requests})=>{
     await act('explode','50','input');
     assert(await evaluate("__reviewViewer.getState().inspectionHeld && __reviewViewer.getState().cycle===0"),'Exploded travel left its verified assembly pose');
     await capture('exploded-mid');
+  }
+  for(const percent of [...percentages].sort((a,b)=>a-b)){
+    await evaluate(`__reviewViewer.setState({playing:false,explode:${percent/100}})`);
+    await capture('exploded-'+percent+'pct');
   }
   await act('explode','100','input');await capture('exploded');
   await act('explode','0','input');
