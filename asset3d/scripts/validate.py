@@ -174,7 +174,8 @@ def validate_inventory(records, counts):
         covered=set()
         for group in sequence(row.get("groups"),1,counts[key],key+" physical mesh groups"):
             a,b=group.get("first"),group.get("last")
-            require(type(a) is int and type(b) is int and 0<=a<=b<counts[key],key+" needs valid inclusive mesh indices")
+            require(type(a) is int and type(b) is int and 0<=a<=b<counts[key],
+                    f"{key} has {counts[key]} meshes. Use inclusive indices 0–{counts[key]-1}; received {a}–{b}")
             words(group.get("basis"),8,400,key+" physical counterpart")
             require(not re.fullmatch(r"(?:purely )?(?:decorative|cosmetic) (?:detail|ring|marker|sphere|bead|accent|element)",group["basis"].strip(),re.I),key+" needs an identifiable reference feature for this piece group")
             physical_identity({"id":key,"why":group["basis"]})
@@ -202,6 +203,7 @@ def validate(scene):
     ids, names, offsets, parents, shell_flags = set(), set(), set(), {}, set()
     moving = 0
     pieces = 0
+    pitched_links = 0
     for i, part in enumerate(parts):
         require(isinstance(part, dict), f"part {i+1} must be an object")
         key = part.get("id")
@@ -232,10 +234,13 @@ def validate(scene):
         for j, item in enumerate(group):
             validate_piece(item, f"{key} piece {j+1}")
             require("finish" not in item or item["finish"] in finishes,key+" references an unknown surface finish")
+            if item["shape"]=="chainLink" and item.get("motion",{}).get("kind")=="track":
+                pitched_links += 1
         moving += int("motion" in part or any("motion" in p for p in group))
     if "physicalInventory" in scene:
         validate_inventory(scene["physicalInventory"],{p["id"]:len(p["pieces"]) for p in parts})
-    require(pieces <= 360, "use at most 360 individual shapes")
+    require(pieces-pitched_links <= 360, "batch repeated static features to stay within 360 individual shapes")
+    require(pitched_links <= 360, "use at most 360 individually articulated pitch links across the scene")
     require(True in shell_flags, "identify a real material region or shell that the section slider can reveal")
     require(moving >= 1, "show a real operating or assembly motion with the relevant stationary supports")
     tracks=scene.get("tracks",{})

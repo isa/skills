@@ -90,4 +90,6 @@ When a multi-part construction repeatedly fails, the generator can ask the same 
 
 For a partially finished group, `resumeComponents` maps its ID to assignments. List all parts exactly once. Each assignment takes `parts` and optional `componentReceipt` from the same author, source list and assigned part IDs. Supply a short technical brief for unfinished members. Each accepted program is recompiled against the current world drawing.
 
+For a small change in a pointer, valve, cell boundary or melt front, give two `details` entries the same `part`, `at`, `direction` and `radius`, then set their `phase` to the two source states. The reviewer can compare physical movement at the same magnification. Keep the wide shots for context. For a mapped geological section, check the surface footprint against its mapped enclosing terrain as well as the scale and vertical elevations.
+
 When one dimensioned profile reply is truncated or fails measurement, the generator asks the selected model to register its joints, name the members between those joints, and draw each member in a short separate table. It uses the same set of coordinates wherever two members meet. The model supplies intermediate contours, end radii and transverse directions. The assembler reruns the original mesh checks after joining the tables.

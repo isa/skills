@@ -22,7 +22,7 @@ from interchange import exchange_files, file_lock
 from providers import PROVIDERS, Author, HostReplyNeeded, choose_author, endpoint_url
 import gauntlet
 import author_geometry
-from validate import validate, validate_brief, physical_identity, validate_inventory
+from validate import FAMILIES, FINISHES, validate, validate_brief, physical_identity, validate_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets"
@@ -49,7 +49,9 @@ def response_format(system_file):
               "required":["id","groups"],"additionalProperties":False}
         fields = {"approved":{"type":"boolean"},"issue":string,"summary":string,"inventory":{"type":"array","items":item}}
     elif system_file=="brief.txt":
-        fields = {k:string for k in ("family","title","summary","finish","design")}
+        fields={"family":{"type":"string","enum":sorted(FAMILIES)},"finish":{"type":"string","enum":sorted(FINISHES)}}
+        for field,lo,hi in (("title",2,80),("summary",15,420),("design",12,1800)):
+            fields[field]={"type":"string","minLength":lo,"maxLength":hi}
     else:
         return {"type":"json_object"}
     schema = {"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
@@ -169,11 +171,66 @@ def apply_edits(scene, report):
     return draft
 
 
+def review_part_inventory(author,prompt,reference,facts,part):
+    pid=part["id"]
+    task={"subject":prompt,"part":part,"inclusiveIndices":[0,len(part["pieces"])-1],"facts":facts.get("facts"),
+          "referenceFeatures":reference.get("inspection",{}).get("features",[])}
+    def accepted(reply):
+        if type(reply.get("approved")) is not bool:raise ValueError("Give an approval decision")
+        if reply["approved"]:validate_inventory(reply.get("inventory"),{pid:len(part["pieces"])})
+        elif not reply.get("issue"):raise ValueError("Identify the unsupported physical mesh and index")
+    try:
+        response,_=author_geometry.ask(author,"physical-part-inventory",
+            (SCRIPTS/"review.txt").read_text()+"\nReview just this assigned part. The array position is the mesh index. Return exactly one inventory entry for this part if approved. "
+            "Group consecutive physical repeats, including chain links, spokes, threads and molded lugs. The supplied last index is inclusive.",
+            task,2000,check=accepted,response_format=response_format("review.txt"))
+    except (ValueError,KeyError,TypeError):
+        groups=[]
+        for start in range(0,len(part["pieces"]),10):
+            window={"mesh"+str(i):part["pieces"][i] for i in range(start,min(start+10,len(part["pieces"])))}
+            fields={"approved":{"type":"boolean"},"issue":{"type":"string"},**{k:{"type":"string"} for k in window}}
+            form={"type":"json_schema","json_schema":{"name":"identified_meshes","schema":{
+                "type":"object","properties":fields,"required":list(fields),"additionalProperties":False}}}
+            def check_bases(value):
+                if type(value.get("approved")) is not bool:raise ValueError("Give an approval decision")
+                if not value["approved"]:
+                    if not value.get("issue"):raise ValueError("Name the physically unsupported mesh")
+                    return
+                validate_inventory([{"id":pid,"groups":[{"first":i,"last":i,"basis":value[key]}
+                    for i,key in enumerate(window)]}],{pid:len(window)})
+            bases,_=author_geometry.ask(author,"identify-indexed-meshes",
+                "Inspect each supplied mesh and its reference. Explain the physical feature and function under its exact key. "
+                "If any is extraneous or lacks a real counterpart, set approved to false and name it in issue. "
+                "For an approved sheet, provide a specific physical basis for every key and leave issue empty.",
+                {"subject":prompt,"part":pid,"purpose":part.get("why"),"meshes":window,"facts":facts.get("facts")},
+                1600,check=check_bases,response_format=form)
+            if not bases["approved"]:raise ValueError("Physical review: "+bases["issue"][:1400])
+            for i,mesh_id in enumerate(window,start):
+                if groups and groups[-1]["basis"]==bases[mesh_id]:groups[-1]["last"]=i
+                else:groups.append({"first":i,"last":i,"basis":bases[mesh_id]})
+        records=[{"id":pid,"groups":groups}]
+        validate_inventory(records,{pid:len(part["pieces"])})
+        return records
+    if not response["approved"]:raise ValueError("Physical review: "+response["issue"][:1400])
+    return response["inventory"]
+
+
 def review_assembly(author,prompt,reference,candidate):
     verify_assembly(candidate)
-    evidence=json.dumps({"request":prompt,"reference":{k:v for k,v in reference.items() if k!="rig"},
-                         "scene":gauntlet.compact_meshes(candidate,summarize_samples=True)},ensure_ascii=False)
     expected={p["id"]:len(p["pieces"]) for p in candidate["parts"]}
+    ranges={k:[0,n-1] for k,n in expected.items()}
+    compact=gauntlet.compact_meshes(candidate,summarize_samples=True)
+    measured=subprocess.run(["node",str(SCRIPTS/"measure.cjs"),"--world-bounds"],
+                            input=json.dumps(candidate),text=True,capture_output=True,check=True,timeout=90)
+    bounds=json.loads(measured.stdout)
+    for part in compact["parts"]:
+        extents=bounds[part["id"]]
+        if len(extents)!=len(part["pieces"]):
+            raise ValueError("Measured world bounds must cover every mesh in "+part["id"])
+        for piece,extent in zip(part["pieces"],extents):
+            piece["assembledWorldMinMax"]=extent
+    facts={k:v for k,v in author_geometry.source_data(reference).items() if k not in ("sourceExcerpts","researchReceipts")}
+    evidence={"request":prompt,"reference":facts,"scene":compact,"inclusivePieceRanges":ranges}
     def check(report):
         if type(report.get("approved")) is not bool:
             raise ValueError("Return an approval decision.")
@@ -183,7 +240,26 @@ def review_assembly(author,prompt,reference,candidate):
         if len(report.get("summary","").strip())<15:
             raise ValueError("Explain the actual working mechanism.")
         validate_inventory(report.get("inventory"),expected)
-    report=design(author,"review.txt",evidence,check,6400)
+    def review_parts():
+        physical=[]
+        for part in compact["parts"]:
+            physical.extend(review_part_inventory(author,prompt,reference,facts,part))
+        overview={**compact,"parts":[{k:v for k,v in p.items() if k!="pieces"} for p in compact["parts"]]}
+        def decision(reply):
+            if type(reply.get("approved")) is not bool:raise ValueError("Give an approval decision")
+            if reply["approved"] and len(reply.get("summary","").strip())<15:raise ValueError("Explain the working mechanism")
+            if not reply["approved"] and not reply.get("issue"):raise ValueError("Name the physical assembly defect")
+        audit,_=author_geometry.ask(author,"physical-assembly-review",
+            "Review the assembly as a system using its checked piece-by-piece inventory, actual frames and constraints, and the cited facts. "
+            "Reject physical or causal errors and identify the affected part. Return {approved:boolean,issue:string,summary:string}. "
+            "On approval explain the visible working mechanism in two concise sentences.",
+            {"request":prompt,"source":facts,"scene":overview,"inventory":physical},800,check=decision)
+        return {**audit,"inventory":physical}
+    if sum(expected.values())>120:
+        report=review_parts()
+    else:
+        try:report=design(author,"review.txt",json.dumps(evidence,ensure_ascii=False),check,6400)
+        except GenerationError:report=review_parts()
     if not report["approved"]:raise ValueError("Physical review: "+report["issue"][:1400])
     candidate["summary"]=report["summary"]
     candidate["physicalInventory"]=report["inventory"]

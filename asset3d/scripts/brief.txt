@@ -4,5 +4,5 @@ family: "espresso" for a generic coffee machine or a pump-driven espresso machin
 title: a concise display title. For the espresso exhibit say espresso machine. Sentence case.
 summary: the two sentences.
 finish: one of "sage","cream","cobalt","brick","plum","ochre","graphite". Choose the user's requested finish if present or its closest match. Default to sage for an unqualified coffee machine.
-design: a short construction brief identifying the silhouette, where the parts sit, what drives what, and which shell to section. For custom objects this brief goes to the scene designer.
+design: two or three short sentences identifying the silhouette, where the parts sit, what drives what, and which shell to section. Aim for 40–80 words. For custom objects this brief goes to the scene designer.
 Base finish and distinguishing colors on the actual subject. Reserve colored markings for plausible coatings, visible substances, or real identification codes. The mechanism should be understandable from its physical parts.

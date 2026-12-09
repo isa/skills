@@ -28,7 +28,7 @@ await withBrowser(async({send,evaluate,errors,requests})=>{
   const thumbs=[];
   for(const shot of shots){
     await evaluate(`(async()=>{const s=${JSON.stringify(shot)};view.setState({playing:false,cycle:s.cycle,cutThrough:s.cutThrough,explode:s.explode});view.frameRegion(s);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));})()`);
-    const readings=await evaluate(`(()=>{const st=view.getState();const stage=model.stages[st.phase]||'';const readings=view.getReadings();const text=Object.entries(readings).map(([id,r])=>id+' '+Number(r.value.toFixed(2))+' '+r.unit).join(' · ');document.getElementById('caption').innerText=stage+(text?'\\nViewer readout · '+text:'');return {stage,readings};})()`);
+    const readings=await evaluate(`(()=>{const st=view.getState();const stage=model.stages[st.phase]||'';const readings=view.getReadings();const text=Object.entries(readings).map(([id,r])=>id+' '+r.formatted+' '+r.unit).join(' · ');document.getElementById('caption').innerText=stage+(text?'\\nViewer readout · '+text:'');return {stage,readings};})()`);
     Object.assign(shot,readings);
     const {data:encoded}=await send('Page.captureScreenshot',{format:'jpeg',quality:88,fromSurface:true});
     await writeFile(path.join(destination,shot.id+'.jpg'),Buffer.from(encoded,'base64'));

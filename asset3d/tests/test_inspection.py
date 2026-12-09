@@ -13,6 +13,7 @@ sys.path.insert(0,str(ROOT/'scripts'))
 from author_geometry import combine, compile_group, fingerprint, group_checkpoint, write_fitted_profiles
 from providers import Author
 from inspection import validate_plan, validate_verdict
+from generate import review_part_inventory
 
 SOURCES=[{'title':'Reference drawing','document':'Assembly A, sheet 3'}]
 CUBE={'shape':'box','size':[1,1,1],'mat':'steel'}
@@ -41,6 +42,37 @@ def measurements(scene):
 
 
 class InspectionTests(unittest.TestCase):
+    def test_inventory_bounds_use_actual_vertices_in_the_assembled_frame(self):
+        model=fixture()
+        parent,child=model["parts"]
+        parent.update(at=[6,0,0],rot=[0,0,45])
+        child.update(parent="housing",at=[0,2,0],pieces=[{
+            "shape":"mesh","mat":"steel","at":[1,0,0],
+            "vertices":[[0,0,0],[2,0,0],[0,1,0]],"faces":[[0,1,2]]
+        }])
+        run=subprocess.run(["node",str(ROOT/"scripts/measure.cjs"),"--world-bounds"],
+                           input=json.dumps(model),capture_output=True,text=True,check=True)
+        lo,hi=json.loads(run.stdout)["spindle"][0]
+        self.assertAlmostEqual(lo[0],6-2**.5,places=5)
+        self.assertAlmostEqual(hi[1],5/2**.5,places=5)
+
+    def test_indexed_inventory_preserves_a_physical_rejection(self):
+        part={"id":"bracket","why":"Supports the axle and its bearings.","pieces":[CUBE]*11}
+        def reviewer(author,stage,instructions,task,budget,check,response_format):
+            if stage=="physical-part-inventory":
+                raise ValueError("Missing one inventory index")
+            meshes=task["meshes"]
+            if "mesh10" in meshes:
+                reply={"approved":False,"issue":"Mesh 10 is a floating light marker."}
+            else:
+                self.assertEqual(list(meshes),["mesh"+str(i) for i in range(10)])
+                reply={"approved":True,"issue":"",**{key:"Physical mounting bolt" for key in meshes}}
+            check(reply)
+            return reply,"test"
+        with patch("generate.author_geometry.ask",side_effect=reviewer):
+            with self.assertRaisesRegex(ValueError,"floating light marker"):
+                review_part_inventory(None,"a bracket",{},{"facts":"Ten bolts secure the axle."},part)
+
     def test_source_ratio_measured_against_actual_mesh(self):
         model=fixture()
         validate_plan(model['inspection'],SOURCES)

@@ -8,7 +8,7 @@ const {MeshBVH} = require('./mesh-distance.cjs');
 const triangleIslands = require('./mesh-islands.cjs');
 const sectionSpan = require('./section-span.cjs');
 
-function measure(scene, plan, {kinematicsOnly=false,partial=false,component=false}={}) {
+function measure(scene, plan, {kinematicsOnly=false,partial=false,component=false,inventoryBounds=false}={}) {
   const rig = M.rig(scene), parts = new Map(scene.parts.map(p => [p.id, p]));
   const pieces = new Map(), updates = [];
   function part(id) {
@@ -290,6 +290,16 @@ function measure(scene, plan, {kinematicsOnly=false,partial=false,component=fals
     return {id:c.id,kind:c.kind,pass:!failed,range:c.range,min:Math.min(...samples.map(s=>s.value)),max:Math.max(...samples.map(s=>s.value)),...(failed?{firstFailure:failed}:{})};
   }
   function checked(id,kind,fn){try{return fn();}catch(e){return {id,kind,pass:false,error:e.message};}}
+  if(inventoryBounds){
+    const groups=Array.from(parts.keys(),id=>[id,selected({part:id})]);
+    tick(0);
+    const v=new T.Vector3(),rounded=p=>p.toArray().map(x=>Number(x.toFixed(6)));
+    return Object.fromEntries(groups.map(([id,meshes])=>[id,meshes.map(({node,geometry})=>{
+      const box=new T.Box3(),positions=geometry.attributes.position;
+      for(let i=0;i<positions.count;i++)box.expandByPoint(v.fromBufferAttribute(positions,i).applyMatrix4(node.matrixWorld));
+      return [rounded(box.min),rounded(box.max)];
+    })]));
+  }
   if(partial)return [
     ...(plan.proportions||[]).map(p=>checked(p.id,'proportion',()=>proportion(p))),
     ...plan.tests.map(c=>checked(c.id,c.kind,()=>run(c))),
@@ -310,9 +320,9 @@ function measure(scene, plan, {kinematicsOnly=false,partial=false,component=fals
 module.exports=measure;
 if(require.main===module){
   const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
-  const args=process.argv.slice(2).filter(a=>a!=='--component');
-  const scene=read(args[0]),plan=args[1]?read(args[1]):scene.inspection;
-  const report=measure(scene,plan,{component:process.argv.includes('--component')});
+  const args=process.argv.slice(2).filter(a=>a!=='--component'&&a!=='--world-bounds');
+  const scene=read(args[0]||0),plan=args[1]?read(args[1]):scene.inspection;
+  const report=measure(scene,plan,{component:process.argv.includes('--component'),inventoryBounds:process.argv.includes('--world-bounds')});
   process.stdout.write(JSON.stringify(report,null,2)+'\n');
-  if(report.some(r=>!r.pass))process.exitCode=1;
+  if(Array.isArray(report)&&report.some(r=>!r.pass))process.exitCode=1;
 }
